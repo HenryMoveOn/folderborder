@@ -594,8 +594,20 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     // the icon's own frame, alpha and hidden flag carry it. Beside the icon it
     // hung in the air for a frame while the folder opened, then blinked out.
     BOOL insideAnchor = (anchor != panel);
+    {
+        static void *lastAnchor = NULL;
+        static void *lastPanel = NULL;
+        if ((__bridge void *)anchor != lastAnchor || (__bridge void *)panel != lastPanel) {
+            lastAnchor = (__bridge void *)anchor;
+            lastPanel = (__bridge void *)panel;
+            CFDiagFile("pair panel=%p anchor=%p inside=%d", (__bridge void *)panel,
+                       (__bridge void *)anchor, insideAnchor);
+        }
+    }
     if (width >= 0.1 && insideAnchor && !CFOutlineAllowed(anchor)) {
         CFDiagIconState(anchor, "hold");
+        CFDiagFile("hold %p %s why=%d border=%d held=%d", (__bridge void *)anchor,
+                   object_getClassName(anchor), CFLastBlockFailure, record.border != nil, record.borderHeld);
         // Kept inside the icon and hidden, not taken away: a folder that closes
         // brings every outline on the home screen back in one pass, and outlines
         // that have to be made and added again each time pop in a frame late,
@@ -707,6 +719,11 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
                          animations:^{
             outline.alpha = 1.0;
         } completion:nil];
+    } else if (outline.alpha < 1.0 && outline.layer.animationKeys.count == 0) {
+        // A fade that never ran — the icon went out of the window between setting
+        // the alpha and the animation — would otherwise leave this outline
+        // invisible for good.
+        outline.alpha = 1.0;
     }
 
 #if DEBUG
