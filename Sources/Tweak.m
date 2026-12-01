@@ -310,6 +310,10 @@ static void CFInstallHiddenHooksForClass(Class cls);
 // is only there while the icon is settled, and while no folder is on screen.
 static NSHashTable *CFFolderPanels = nil;
 static BOOL CFRetryPending = NO;
+// When a folder was last made or taken away. A folder's own close animation runs
+// on after the panel is gone, so the outlines wait for it.
+static CFAbsoluteTime CFFolderChangeTime = 0;
+static const double CFFolderSettleWindow = 0.30;
 
 static void CFReconcile(void);
 static void CFScheduleRetryAfter(double delay);
@@ -321,6 +325,7 @@ static void CFTrackFolderPanel(UIView *panel) {
     if (CFFolderPanels == nil) {
         CFFolderPanels = [NSHashTable weakObjectsHashTable];
     }
+    CFFolderChangeTime = CFAbsoluteTimeGetCurrent();
     [CFFolderPanels addObject:panel];
 }
 
@@ -349,7 +354,10 @@ static void CFScheduleRetryAfter(double delay) {
 }
 
 static void CFScheduleRetry(void) {
-    CFScheduleRetryAfter(0.4);
+    // Just after a folder moves, the outlines come back inside the animation's own
+    // time, so look again often; later on a coarse look is enough.
+    double since = CFAbsoluteTimeGetCurrent() - CFFolderChangeTime;
+    CFScheduleRetryAfter(since < 2.0 ? 0.12 : 0.4);
 }
 
 static BOOL CFViewIsSettled(UIView *view) {
@@ -365,6 +373,20 @@ static BOOL CFViewIsSettled(UIView *view) {
         if (fabs(presentation.transform.m11 - 1.0) > 0.03 ||
             fabs(presentation.transform.m22 - 1.0) > 0.03) {
             return NO;
+        }
+        // A folder transition moves an icon by rewriting its frame as often as by
+        // a transform, and a layer being drawn at a size or place other than its
+        // own is a layer still on its way. An outline put back then is drawn at
+        // that size too: a thin, faint border that jumps to the real one as the
+        // icon arrives, which is the flash this guards against.
+        CGRect presented = presentation.bounds;
+        if (presented.size.width > 1.0 && presented.size.height > 1.0) {
+            if (fabs(presented.size.width - layer.bounds.size.width) > 1.0 ||
+                fabs(presented.size.height - layer.bounds.size.height) > 1.0 ||
+                fabs(presentation.position.x - layer.position.x) > 1.0 ||
+                fabs(presentation.position.y - layer.position.y) > 1.0) {
+                return NO;
+            }
         }
     }
     return YES;
@@ -387,6 +409,14 @@ static BOOL CFViewAndAncestorsSettled(UIView *view, int levels) {
 // the way.
 static BOOL CFOutlineAllowed(UIView *anchor) {
     if (CFFolderViewOnScreen()) {
+        return NO;
+    }
+    // The panel is gone before the folder it belonged to has finished closing: the
+    // icons are still growing back and the screens behind are still moving.
+    if (CFAbsoluteTimeGetCurrent() - CFFolderChangeTime < CFFolderSettleWindow) {
+        if (anchor.window != nil && !anchor.isHidden) {
+            CFScheduleRetry();
+        }
         return NO;
     }
     // The icon, the icon view around it and the view around that: anything
@@ -565,7 +595,7 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     }
     if (restoring) {
         outline.alpha = 0.0;
-        [UIView animateWithDuration:0.22
+        [UIView animateWithDuration:0.15
                               delay:0.0
                             options:(UIViewAnimationOptionCurveEaseOut |
                                      UIViewAnimationOptionBeginFromCurrentState |
@@ -946,8 +976,9 @@ static void CFHookedFolderPanelDidMoveToSuperview(id self, SEL _cmd) {
     CFApplySource = "move";
     CFApplyLive((UIView *)self);
     // A panel that leaves its superview is the end of the folder: the icons it
-    // covered get their outlines back at once.
+    // covered get their outlines back once the close animation it starts has run.
     if ([(UIView *)self superview] == nil) {
+        CFFolderChangeTime = CFAbsoluteTimeGetCurrent();
         CFScheduleRetryAfter(0.05);
     }
 }
