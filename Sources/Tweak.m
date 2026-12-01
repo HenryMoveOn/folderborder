@@ -303,17 +303,21 @@ static char CFHiddenKindKey;
 
 static void CFInstallHiddenHooksForClass(Class cls);
 
-// A folder's icon outline belongs to an icon at rest. While the folder opens or
-// closes the icon is carried by an animation — it scales, it fades, its layer
-// holds the animation the whole way — and an outline drawn inside it rides that
-// animation, which is the frame that reads as a flash of border. So the outline
-// is only there while the icon is settled, and while no folder is on screen.
+// A folder that opens or closes animates its own icon: the icon grows into the
+// folder and shrinks back out of it. An outline drawn inside an icon rides that
+// scale, so on the way the border is drawn thick — a frame no icon ever shows — and
+// once the folder is open the outline would sit inside the folder at its enlarged
+// size. That icon alone is held back. The other icons on the home screen only fade
+// while a folder moves, and an outline inside one fades with it: it looks right the
+// whole way, so it is left where it is rather than taken away and made again, which
+// is what used to blink across the whole screen when the folder closed.
 static NSHashTable *CFFolderPanels = nil;
+static NSHashTable *CFTransitionIcons = nil;
 static BOOL CFRetryPending = NO;
-// When a folder was last made or taken away. A folder's own close animation runs
-// on after the panel is gone, so the outlines wait for it.
+// When a folder was last made or taken away. A folder's close animation runs on
+// after its panel is gone, so time is kept of it.
 static CFAbsoluteTime CFFolderChangeTime = 0;
-static const double CFFolderSettleWindow = 0.30;
+static const double CFFolderSettleWindow = 1.0;
 
 static void CFReconcile(void);
 static void CFScheduleRetryAfter(double delay);
@@ -360,73 +364,83 @@ static void CFScheduleRetry(void) {
     CFScheduleRetryAfter(since < 2.0 ? 0.12 : 0.4);
 }
 
-static BOOL CFViewIsSettled(UIView *view) {
-    if (view == nil || view.isHidden || view.window == nil || view.alpha < 0.99) {
+// Geometry only. A layer being drawn at a size, place or scale other than its own
+// is a layer still on its way, and an outline inside it is drawn at that size too:
+// a thick border on the way in, a thin one on the way out. Opacity is not this
+// rule's business — an outline inside an icon that fades rides the fade and looks
+// right the whole way, so a fading icon keeps its outline.
+static BOOL CFViewIsAtRest(UIView *view) {
+    if (view == nil || view.isHidden || view.window == nil) {
         return NO;
     }
     CALayer *layer = view.layer;
     CALayer *presentation = layer.presentationLayer;
-    if (presentation != nil) {
-        if (presentation.opacity < 0.99) {
+    if (presentation == nil) {
+        return YES;
+    }
+    if (fabs(presentation.transform.m11 - 1.0) > 0.03 ||
+        fabs(presentation.transform.m22 - 1.0) > 0.03) {
+        return NO;
+    }
+    CGRect presented = presentation.bounds;
+    if (presented.size.width > 1.0 && presented.size.height > 1.0) {
+        if (fabs(presented.size.width - layer.bounds.size.width) > 1.0 ||
+            fabs(presented.size.height - layer.bounds.size.height) > 1.0 ||
+            fabs(presentation.position.x - layer.position.x) > 1.0 ||
+            fabs(presentation.position.y - layer.position.y) > 1.0) {
             return NO;
-        }
-        if (fabs(presentation.transform.m11 - 1.0) > 0.03 ||
-            fabs(presentation.transform.m22 - 1.0) > 0.03) {
-            return NO;
-        }
-        // A folder transition moves an icon by rewriting its frame as often as by
-        // a transform, and a layer being drawn at a size or place other than its
-        // own is a layer still on its way. An outline put back then is drawn at
-        // that size too: a thin, faint border that jumps to the real one as the
-        // icon arrives, which is the flash this guards against.
-        CGRect presented = presentation.bounds;
-        if (presented.size.width > 1.0 && presented.size.height > 1.0) {
-            if (fabs(presented.size.width - layer.bounds.size.width) > 1.0 ||
-                fabs(presented.size.height - layer.bounds.size.height) > 1.0 ||
-                fabs(presentation.position.x - layer.position.x) > 1.0 ||
-                fabs(presentation.position.y - layer.position.y) > 1.0) {
-                return NO;
-            }
         }
     }
     return YES;
 }
 
 // An animation on a view above the icon moves the icon too: the folder transition
-// scales and fades the icon's own superview as often as the icon itself.
-static BOOL CFViewAndAncestorsSettled(UIView *view, int levels) {
+// scales the icon's own superview as often as the icon itself.
+static BOOL CFViewAndAncestorsAtRest(UIView *view, int levels) {
     UIView *cursor = view;
     for (int level = 0; level < levels && cursor != nil; level++, cursor = cursor.superview) {
-        if (!CFViewIsSettled(cursor)) {
+        if (!CFViewIsAtRest(cursor)) {
             return NO;
         }
     }
     return YES;
 }
 
-// Called with the view that would carry the outline. A transition ends without
+// A folder is moving from the moment its panel appears until a while after it has
+// gone: the panel is taken away before the icon it belongs to has finished
+// shrinking back.
+static BOOL CFFolderMoving(void) {
+    if (CFFolderViewOnScreen()) {
+        return YES;
+    }
+    return (CFAbsoluteTimeGetCurrent() - CFFolderChangeTime) < CFFolderSettleWindow;
+}
+
+// Called with the view that would carry the outline. An animation ends without
 // anything this tweak hears about, so a look again is booked whenever one is in
 // the way.
 static BOOL CFOutlineAllowed(UIView *anchor) {
-    if (CFFolderViewOnScreen()) {
-        return NO;
-    }
-    // The panel is gone before the folder it belonged to has finished closing: the
-    // icons are still growing back and the screens behind are still moving.
-    if (CFAbsoluteTimeGetCurrent() - CFFolderChangeTime < CFFolderSettleWindow) {
+    BOOL folder = CFFolderMoving();
+    if (!CFViewAndAncestorsAtRest(anchor, 3)) {
+        // Only a folder's own icon is moved this way, so only it is remembered:
+        // it comes to rest inside the folder, where no outline belongs.
+        if (folder) {
+            if (CFTransitionIcons == nil) {
+                CFTransitionIcons = [NSHashTable weakObjectsHashTable];
+            }
+            [CFTransitionIcons addObject:anchor];
+        }
         if (anchor.window != nil && !anchor.isHidden) {
             CFScheduleRetry();
         }
         return NO;
     }
-    // The icon, the icon view around it and the view around that: anything
-    // further up is the home screen itself, and its resting transform is not
-    // this tweak's business.
-    if (!CFViewAndAncestorsSettled(anchor, 3)) {
-        if (anchor.window != nil && !anchor.isHidden) {
-            CFScheduleRetry();
-        }
+    if (folder && CFTransitionIcons != nil && [CFTransitionIcons containsObject:anchor]) {
+        CFScheduleRetry();
         return NO;
+    }
+    if (CFTransitionIcons != nil) {
+        [CFTransitionIcons removeObject:anchor];
     }
     return YES;
 }
