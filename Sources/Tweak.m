@@ -292,6 +292,16 @@ static CFAppliedPanel *CFPanelFor(UIView *panel) {
     return nil;
 }
 
+#pragma mark - A panel this tweak has taken away, and the answer to its return
+
+// Set on a view the setting hides, holding why it is hidden. The hooks below
+// run on whatever class that view happens to be — a folder panel, a folder
+// icon's own background — and they answer from this mark alone, so nothing else
+// of the same class is ever touched.
+static char CFHiddenKindKey;
+
+static void CFInstallHiddenHooksForClass(Class cls);
+
 #pragma mark - Applying one panel
 
 #if DEBUG
@@ -321,17 +331,12 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         record.kind = kind;
         [CFPanels() addObject:record];
     }
-    UIView *container = record.container;
-    if (container == nil) {
-        container = anchor.superview ?: panel.superview;
-        record.container = container;
-        record.anchor = anchor;
-    }
-    if (container == nil) {
-        return;
-    }
-
     if (hideBackground) {
+        // Marked before the hiding calls: the hooks those calls reach read the
+        // mark. iOS brings a folder's panel back many times while the folder
+        // opens and closes, so the answer has to be right from the first frame.
+        objc_setAssociatedObject(panel, &CFHiddenKindKey, kind, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CFInstallHiddenHooksForClass(object_getClass(panel));
         CFDisableBlur(panel, 0);
         if (panel.alpha != 0.0) {
             panel.alpha = 0.0;
@@ -345,6 +350,7 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         }
         record.hidPanel = YES;
     } else {
+        objc_setAssociatedObject(panel, &CFHiddenKindKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (record.hidPanel) {
             record.hidPanel = NO;
             panel.hidden = NO;
@@ -363,7 +369,18 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         return;
     }
 
-    CGRect rect = [anchor convertRect:anchor.bounds toView:container];
+    // A border that traces something other than the panel this tweak hides — a
+    // folder's home screen icon — goes inside that icon instead of beside it, so
+    // the icon's own frame, alpha and hidden flag carry it. Beside the icon it
+    // hung in the air for a frame while the folder opened, then blinked out.
+    BOOL insideAnchor = (anchor != panel);
+    UIView *container = insideAnchor ? anchor : (anchor.superview ?: panel.superview);
+    if (container == nil) {
+        return;
+    }
+
+    CGRect rect = insideAnchor ? anchor.bounds
+                               : [anchor convertRect:anchor.bounds toView:container];
     if (rect.size.width < 8.0 || rect.size.height < 8.0) {
         return;
     }
@@ -376,6 +393,11 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     }
 
     CFCoolFolderBorderView *outline = record.border;
+    if (outline != nil && outline.superview != container) {
+        [outline removeFromSuperview];
+        outline = nil;
+        record.border = nil;
+    }
     if (outline == nil) {
         outline = [[CFCoolFolderBorderView alloc] initWithFrame:rect];
         [container addSubview:outline];
@@ -384,6 +406,8 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     if (!CGRectEqualToRect(outline.frame, rect)) {
         outline.frame = rect;
     }
+    record.container = container;
+    record.anchor = anchor;
     UIColor *color = [CFBorderColor(settings->colorIndex) colorWithAlphaComponent:settings->borderAlpha];
     [outline applyRadius:radius lineWidth:width color:color];
     if ([container.subviews lastObject] != outline) {
@@ -630,6 +654,109 @@ static BOOL CFFolderPanelWanted(void) {
     return CFLiveSettings.enabled && CFLiveSettings.folderHideBackground;
 }
 
+static BOOL CFWantsHidden(NSString *kind) {
+    if (!CFLiveSettingsValid) {
+        CFRefreshLiveSettings();
+    }
+    if (!CFLiveSettings.enabled) {
+        return NO;
+    }
+    if ([kind isEqualToString:@"dock"]) {
+        return CFLiveSettings.dockHideBackground;
+    }
+    if ([kind isEqualToString:@"folderIcon"]) {
+        return CFLiveSettings.folderIconHideBackground;
+    }
+    return CFLiveSettings.folderHideBackground;
+}
+
+// The class of a panel is whatever iOS made it — SBFolderBackgroundView, a
+// folder icon's own background view, the Dock's MTMaterialView — so -setHidden:
+// and -setAlpha: are hooked on each class the moment this tweak first hides an
+// instance of it. A call reaches a hook only for a marked view; every other view
+// of that class takes the original path untouched.
+typedef struct CFHiddenHook {
+    Class cls;
+    IMP setHidden;
+    IMP setAlpha;
+    struct CFHiddenHook *next;
+} CFHiddenHook;
+
+static CFHiddenHook *CFHiddenHooks = NULL;
+
+static CFHiddenHook *CFHiddenHookForClass(Class cls) {
+    for (CFHiddenHook *hook = CFHiddenHooks; hook != NULL; hook = hook->next) {
+        if (hook->cls == cls) {
+            return hook;
+        }
+    }
+    return NULL;
+}
+
+static CFHiddenHook *CFHiddenHookForObject(id object) {
+    for (Class cls = object_getClass(object); cls != Nil; cls = class_getSuperclass(cls)) {
+        CFHiddenHook *hook = CFHiddenHookForClass(cls);
+        if (hook != NULL) {
+            return hook;
+        }
+    }
+    return NULL;
+}
+
+static void CFHookedHiddenSetHidden(id self, SEL _cmd, BOOL hidden) {
+    CFHiddenHook *hook = CFHiddenHookForObject(self);
+    NSString *kind = objc_getAssociatedObject(self, &CFHiddenKindKey);
+    if (!hidden && kind != nil && CFWantsHidden(kind)) {
+        hidden = YES;
+    }
+    if (hook != NULL && hook->setHidden != NULL) {
+        ((void (*)(id, SEL, BOOL))hook->setHidden)(self, _cmd, hidden);
+    }
+}
+
+static void CFHookedHiddenSetAlpha(id self, SEL _cmd, CGFloat alpha) {
+    CFHiddenHook *hook = CFHiddenHookForObject(self);
+    NSString *kind = objc_getAssociatedObject(self, &CFHiddenKindKey);
+    if (alpha > 0.001 && kind != nil && CFWantsHidden(kind)) {
+        alpha = 0.0;
+    }
+    if (hook != NULL && hook->setAlpha != NULL) {
+        ((void (*)(id, SEL, CGFloat))hook->setAlpha)(self, _cmd, alpha);
+    }
+}
+
+static void CFInstallHiddenHooksForClass(Class cls) {
+    if (cls == Nil || CFHiddenHookForClass(cls) != NULL) {
+        return;
+    }
+    CFHiddenHook *hook = calloc(1, sizeof(CFHiddenHook));
+    if (hook == NULL) {
+        return;
+    }
+    hook->cls = cls;
+    hook->next = CFHiddenHooks;
+    CFHiddenHooks = hook;
+    MSHookMessageEx(cls, @selector(setHidden:), (IMP)CFHookedHiddenSetHidden, &hook->setHidden);
+    MSHookMessageEx(cls, @selector(setAlpha:), (IMP)CFHookedHiddenSetAlpha, &hook->setAlpha);
+}
+
+// A folder's panel is made as the folder opens and shown before anything has had
+// a chance to lay it out, so it is taken away in its own initialiser: the first
+// frame of the opening animation already has it gone.
+static id (*CFOriginalFolderPanelInit)(id, SEL, CGRect);
+
+static id CFHookedFolderPanelInitWithFrame(id self, SEL _cmd, CGRect frame) {
+    if (CFOriginalFolderPanelInit != NULL) {
+        self = CFOriginalFolderPanelInit(self, _cmd, frame);
+    }
+    if (self != nil && CFFolderPanelWanted()) {
+        objc_setAssociatedObject(self, &CFHiddenKindKey, @"folder", OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CFInstallHiddenHooksForClass(object_getClass(self));
+        ((UIView *)self).hidden = YES;
+    }
+    return self;
+}
+
 static void CFHookedFolderPanelSetAlpha(id self, SEL _cmd, CGFloat alpha) {
     BOOL away = CFFolderPanelWanted();
     if (CFOriginalFolderPanelSetAlpha != NULL) {
@@ -691,6 +818,8 @@ static void CFInstallHooks(void) {
     static BOOL hookedDock = NO;
     Class cls = Nil;
     if (!hookedFolderPanel && (cls = objc_getClass("SBFolderBackgroundView")) != Nil) {
+        MSHookMessageEx(cls, @selector(initWithFrame:), (IMP)CFHookedFolderPanelInitWithFrame,
+                        (IMP *)&CFOriginalFolderPanelInit);
         MSHookMessageEx(cls, @selector(layoutSubviews), (IMP)CFHookedFolderPanelLayout,
                         (IMP *)&CFOriginalFolderPanelLayout);
         MSHookMessageEx(cls, @selector(setAlpha:), (IMP)CFHookedFolderPanelSetAlpha,
