@@ -437,18 +437,21 @@ static int CFViewRestFailure(UIView *view, BOOL frameToo) {
 
 // The icon itself is followed down to its frame, since a folder's transition may
 // move the icon rather than scale it. The views above it are looked at for a scale
-// only: swiping the home screen sets their frames again on every frame and their
-// drawing trails by one, which is not a folder opening. Judging them by their
-// frames took the outline off whichever icons happened to be under the finger,
-// which is why borders went missing while scrolling.
-static int CFOutlineBlockFailure(UIView *anchor) {
+// only, except while a folder is moving: swiping the home screen sets their frames
+// again on every frame and their drawing trails by one, which is not a folder
+// opening. Judging them by their frames took the outline off whichever icons
+// happened to be under the finger, which is why borders went missing while
+// scrolling; judging them by a scale alone missed a folder transition that carries
+// the icon inside a view it resizes, which drew the border at the folder's size and
+// left it thick on the way back.
+static int CFOutlineBlockFailure(UIView *anchor, BOOL framesAbove) {
     int failure = CFViewRestFailure(anchor, YES);
     if (failure != CFRestFine) {
         return failure;
     }
     UIView *cursor = anchor.superview;
     for (int level = 1; level < 3 && cursor != nil; level++, cursor = cursor.superview) {
-        failure = CFViewRestFailure(cursor, NO);
+        failure = CFViewRestFailure(cursor, framesAbove);
         if (failure != CFRestFine) {
             return failure;
         }
@@ -472,12 +475,13 @@ static BOOL CFFolderMoving(void) {
 static int CFLastBlockFailure = CFRestFine;
 
 static BOOL CFOutlineAllowed(UIView *anchor) {
-    int failure = CFOutlineBlockFailure(anchor);
+    BOOL moving = CFFolderMoving();
+    int failure = CFOutlineBlockFailure(anchor, moving);
     CFLastBlockFailure = failure;
     if (failure != CFRestFine) {
         // Only a folder's own icon is scaled this way, so only it is remembered:
         // it comes to rest inside the folder, where no outline belongs.
-        if (CFFolderMoving() && failure == CFRestScaled) {
+        if (moving) {
             if (CFTransitionIcons == nil) {
                 CFTransitionIcons = [NSHashTable weakObjectsHashTable];
             }
@@ -601,8 +605,8 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         // which reads as a flash of borders over the whole screen.
         if (record.border != nil && !record.borderHeld) {
             record.borderHeld = YES;
-            CFDiagFile("hold %s why=%d f=%@", object_getClassName(anchor), CFLastBlockFailure,
-                       NSStringFromCGRect([anchor convertRect:anchor.bounds toView:anchor.window]));
+            CFDiagFile("hold %s why=%d f=%s", object_getClassName(anchor), CFLastBlockFailure,
+                       NSStringFromCGRect([anchor convertRect:anchor.bounds toView:anchor.window]).UTF8String);
             if (!record.border.isHidden) {
                 record.border.hidden = YES;
             }
@@ -656,7 +660,10 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         [container addSubview:outline];
         record.border = outline;
         if (insideAnchor) {
-            CFDiagFile("new %s f=%@", object_getClassName(anchor), NSStringFromCGRect(rect));
+            CALayer *presentation = anchor.layer.presentationLayer;
+            CFDiagFile("new %s f=%s ps=%.1f", object_getClassName(anchor),
+                       NSStringFromCGRect(rect).UTF8String,
+                       presentation != nil ? presentation.bounds.size.width : -1.0);
         }
     }
     if (!CGRectEqualToRect(outline.frame, rect)) {
@@ -681,8 +688,8 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         outline.hidden = NO;
     }
     if (restoring) {
-        CFDiagFile("back %s f=%@", object_getClassName(anchor),
-                   NSStringFromCGRect([anchor convertRect:anchor.bounds toView:anchor.window]));
+        CFDiagFile("back %s f=%s", object_getClassName(anchor),
+                   NSStringFromCGRect([anchor convertRect:anchor.bounds toView:anchor.window]).UTF8String);
         outline.alpha = 0.0;
         [UIView animateWithDuration:0.3
                               delay:0.0
