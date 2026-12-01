@@ -596,9 +596,12 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         // outline of this tweak's own cannot follow either at the same rate, so while
         // the panel is moving it shows as a second border lying slightly off the real
         // one and snapping back at the end — the flash seen on the way in and out.
-        // Left out until the panel is at rest, and it is back on the pass right after.
-        CGFloat scale = CFOutlineScale(anchor);
-        if (fabs(scale - 1.0) > 0.01) {
+        // The split second between the panel being made and its scale starting to
+        // move counts as moving too: drawn there, the outline shows for one frame and
+        // then blinks out, which is the flash right after a folder is tapped open.
+        double sinceChange = CFAbsoluteTimeGetCurrent() - CFFolderChangeTime;
+        BOOL opening = [kind isEqualToString:@"folder"] && sinceChange < 0.45;
+        if (opening || fabs(CFOutlineScale(anchor) - 1.0) > 0.03) {
             if (record.border != nil) {
                 record.border.hidden = YES;
             }
