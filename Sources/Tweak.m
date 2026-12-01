@@ -300,6 +300,7 @@ static void CFDisableBlur(UIView *view, int depth) {
 @property (nonatomic, copy) NSString *kind;
 @property (nonatomic) BOOL hidPanel;            // the panel is hidden by this tweak, not by iOS
 @property (nonatomic) BOOL borderHeld;          // the outline is in place but out of sight
+@property (nonatomic) BOOL borderSawAbsent;      // its icon had no window at some point
 @end
 
 @implementation CFAppliedPanel
@@ -532,23 +533,14 @@ static NSMutableSet<NSString *> *CFSeen(void) {
 #endif
 
 #if DEBUG
-static NSString *CFIconStateKey = nil;
-
 static void CFDiagIconState(UIView *anchor, const char *decision) {
     CALayer *layer = anchor.layer;
     CALayer *presentation = layer.presentationLayer;
     CGFloat opacity = presentation != nil ? presentation.opacity : -1.0;
     CGFloat scale = presentation != nil ? presentation.transform.m22 : -1.0;
-    NSUInteger anims = layer.animationKeys.count;
     BOOL folder = CFFolderViewOnScreen();
-    NSString *key = [NSString stringWithFormat:@"%s %d %.2f %.3f %.3f %lu %d", decision, anchor.isHidden,
-                                               anchor.alpha, opacity, scale, (unsigned long)anims, folder];
-    if ([CFIconStateKey isEqualToString:key]) {
-        return;
-    }
-    CFIconStateKey = key;
-    CFDiag(@"icon[%s] src=%s h=%d a=%.2f po=%.2f scale=%.3f anims=%lu folder=%d", decision, CFApplySource,
-           anchor.isHidden, anchor.alpha, opacity, scale, (unsigned long)anims, folder);
+    CFDiagFile("%s %p h=%d a=%.2f po=%.2f sc=%.3f inwin=%d fv=%d", decision, (__bridge void *)anchor,
+               anchor.isHidden, anchor.alpha, opacity, scale, anchor.window != nil, folder);
 }
 #else
 #define CFDiagIconState(anchor, decision) do { } while (0)
@@ -610,6 +602,7 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         // which reads as a flash of borders over the whole screen.
         if (record.border != nil && !record.borderHeld) {
             record.borderHeld = YES;
+            record.borderSawAbsent = YES;
             CFDiagFile("hold %s why=%d f=%s", object_getClassName(anchor), CFLastBlockFailure,
                        NSStringFromCGRect([anchor convertRect:anchor.bounds toView:anchor.window]).UTF8String);
             if (!record.border.isHidden) {
@@ -677,7 +670,7 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     }
     record.container = container;
     record.anchor = anchor;
-    if (insideAnchor) {
+    if (insideAnchor && CFFolderMoving()) {
         CFDiagIconState(anchor, "draw");
     }
     UIColor *color = [CFBorderColor(settings->colorIndex) colorWithAlphaComponent:settings->borderAlpha];
@@ -698,7 +691,8 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     // the folder's own icon, whose outline is not drawn at all while it has no
     // window and is simply there again when the icon lands — would otherwise
     // appear in one frame, which reads as a pop next to the icon.
-    BOOL appeared = restoring || (CFFolderMoving() && (fresh || wasHidden));
+    BOOL appeared = restoring || (CFFolderMoving() && (fresh || wasHidden || record.borderSawAbsent));
+    record.borderSawAbsent = NO;
     if (restoring) {
         CFDiagFile("back %s f=%s", object_getClassName(anchor),
                    NSStringFromCGRect([anchor convertRect:anchor.bounds toView:anchor.window]).UTF8String);
