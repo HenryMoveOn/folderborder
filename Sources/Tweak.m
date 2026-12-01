@@ -487,7 +487,12 @@ static BOOL CFOutlineAllowed(UIView *anchor) {
             }
             [CFTransitionIcons addObject:anchor];
         }
-        if (anchor.window != nil && !anchor.isHidden) {
+        if ((anchor.window != nil && !anchor.isHidden) ||
+            (CFAbsoluteTimeGetCurrent() - CFFolderChangeTime) < CFFolderSettleWindow) {
+            // The folder's own icon has no window at all while the folder is open and
+            // until the close animation has put it back: asked for again even then,
+            // or its border waits for the next coarse pass and appears well after the
+            // icon has landed, which reads as a late pop.
             CFScheduleRetry();
         }
         return NO;
