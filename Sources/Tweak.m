@@ -660,6 +660,7 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         outline = nil;
         record.border = nil;
     }
+    BOOL fresh = (outline == nil);
     if (outline == nil) {
         outline = [[CFCoolFolderBorderView alloc] initWithFrame:rect];
         [container addSubview:outline];
@@ -689,12 +690,20 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     // settling rather than as a flash of borders.
     BOOL restoring = record.borderHeld;
     record.borderHeld = NO;
+    BOOL wasHidden = outline.isHidden;
     if (outline.isHidden) {
         outline.hidden = NO;
     }
+    // Anything that comes back as visible without having been handed back to us —
+    // the folder's own icon, whose outline is not drawn at all while it has no
+    // window and is simply there again when the icon lands — would otherwise
+    // appear in one frame, which reads as a pop next to the icon.
+    BOOL appeared = restoring || (CFFolderMoving() && (fresh || wasHidden));
     if (restoring) {
         CFDiagFile("back %s f=%s", object_getClassName(anchor),
                    NSStringFromCGRect([anchor convertRect:anchor.bounds toView:anchor.window]).UTF8String);
+    }
+    if (appeared) {
         outline.alpha = 0.0;
         [UIView animateWithDuration:0.3
                               delay:0.0
