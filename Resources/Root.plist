@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>CoolFolder</string>
 			<key>footerText</key>
-			<string>作者 qweasdhxy · 修改后桌面会自动刷新</string>
+			<string>作者 qweasdhxy · 改动后桌面自动刷新</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -33,14 +33,16 @@
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>Dock</string>
+			<key>footerText</key>
+			<string>「隐藏背景」把 Dock 的毛玻璃面板整个去掉，只留下描边。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
-			<string>隐藏背景模糊</string>
+			<string>隐藏背景</string>
 			<key>key</key>
-			<string>DockHideBlur</string>
+			<string>DockHideBackground</string>
 			<key>default</key>
 			<true/>
 			<key>defaults</key>
@@ -52,7 +54,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
-			<string>显示边框线条</string>
+			<string>显示描边</string>
 			<key>key</key>
 			<string>DockBorder</string>
 			<key>default</key>
@@ -66,17 +68,19 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>文件夹</string>
+			<string>文件夹图标</string>
+			<key>footerText</key>
+			<string>桌面上的文件夹图标本身。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
-			<string>隐藏背景模糊</string>
+			<string>隐藏背景</string>
 			<key>key</key>
-			<string>FolderHideBlur</string>
+			<string>FolderIconHideBackground</string>
 			<key>default</key>
-			<false/>
+			<true/>
 			<key>defaults</key>
 			<string>com.qweasdhxy.coolfolder</string>
 			<key>PostNotification</key>
@@ -86,7 +90,43 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
-			<string>显示边框线条</string>
+			<string>显示描边</string>
+			<key>key</key>
+			<string>FolderIconBorder</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.qweasdhxy.coolfolder</string>
+			<key>PostNotification</key>
+			<string>com.qweasdhxy.coolfolder/changed</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>打开的文件夹</string>
+			<key>footerText</key>
+			<string>点开文件夹后铺满屏幕的那块背景。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>隐藏背景</string>
+			<key>key</key>
+			<string>FolderHideBackground</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.qweasdhxy.coolfolder</string>
+			<key>PostNotification</key>
+			<string>com.qweasdhxy.coolfolder/changed</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>显示描边</string>
 			<key>key</key>
 			<string>FolderBorder</string>
 			<key>default</key>
@@ -100,107 +140,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>边框样式</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkListCell</string>
-			<key>label</key>
-			<string>粗细</string>
-			<key>key</key>
-			<string>BorderWidth</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>default</key>
-			<real>1</real>
-			<key>values</key>
-			<array>
-				<real>0.5</real>
-				<real>1</real>
-				<real>1.5</real>
-				<real>2</real>
-				<real>3</real>
-			</array>
-			<key>titles</key>
-			<array>
-				<string>0.5 pt</string>
-				<string>1 pt</string>
-				<string>1.5 pt</string>
-				<string>2 pt</string>
-				<string>3 pt</string>
-			</array>
-			<key>defaults</key>
-			<string>com.qweasdhxy.coolfolder</string>
-			<key>PostNotification</key>
-			<string>com.qweasdhxy.coolfolder/changed</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkListCell</string>
-			<key>label</key>
-			<string>不透明度</string>
-			<key>key</key>
-			<string>BorderAlpha</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>default</key>
-			<real>0.35</real>
-			<key>values</key>
-			<array>
-				<real>0.2</real>
-				<real>0.35</real>
-				<real>0.5</real>
-				<real>0.7</real>
-				<real>1</real>
-			</array>
-			<key>titles</key>
-			<array>
-				<string>20%</string>
-				<string>35%</string>
-				<string>50%</string>
-				<string>70%</string>
-				<string>100%</string>
-			</array>
-			<key>defaults</key>
-			<string>com.qweasdhxy.coolfolder</string>
-			<key>PostNotification</key>
-			<string>com.qweasdhxy.coolfolder/changed</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkListCell</string>
-			<key>label</key>
-			<string>颜色</string>
-			<key>key</key>
-			<string>BorderColor</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>default</key>
-			<integer>0</integer>
-			<key>values</key>
-			<array>
-				<integer>0</integer>
-				<integer>1</integer>
-				<integer>2</integer>
-				<integer>3</integer>
-				<integer>4</integer>
-				<integer>5</integer>
-				<integer>6</integer>
-			</array>
-			<key>titles</key>
-			<array>
-				<string>自动（浅色黑 / 深色白）</string>
-				<string>白色</string>
-				<string>黑色</string>
-				<string>灰色</string>
-				<string>蓝色</string>
-				<string>紫色</string>
-				<string>粉色</string>
-			</array>
-			<key>defaults</key>
-			<string>com.qweasdhxy.coolfolder</string>
-			<key>PostNotification</key>
-			<string>com.qweasdhxy.coolfolder/changed</string>
+			<string>描边样式</string>
+			<key>footerText</key>
+			<string>点一下就切到下一个选项：粗细、不透明度、颜色。</string>
 		</dict>
 	</array>
 </dict>

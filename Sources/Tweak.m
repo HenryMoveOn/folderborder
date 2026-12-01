@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: MIT
-// CoolFolder — outlines for folders and the Dock, a Dock without its blurred
-// background. Author: qweasdhxy.
+// CoolFolder — a Dock and folder background without its frosted glass, with a
+// border line drawn around it. Author: qweasdhxy.
 //
-// iOS 16/17 home screen facts this relies on (checked on iOS 17.1.1):
-//  - SBDockView carries its panel in -backgroundView, an MTMaterialView.
-//  - An open folder's panel is SBFolderBackgroundView, one MTMaterialView
-//    inside it.
-//  - MTMaterialView has -setBlurEnabled:, so the blur goes away while the
-//    tint stays.
-//  - UIView has the private -_continuousCornerRadius, which is the radius the
-//    panel is drawn with.
-// A panel is found by walking the visible windows, so nothing here depends on
-// the exact SpringBoard class layout beyond those names.
+// What iOS 17.1.1 SpringBoard actually uses (checked on this device):
+//  - SBDockView keeps its panel in -backgroundView, an MTMaterialView, and has
+//    -setBackgroundAlpha: for that panel's opacity.
+//  - An open folder's panel is SBFolderBackgroundView.
+//  - A folder's home screen icon is SBFolderIconImageView, whose own
+//    -backgroundView is the frosted rounded square.
+//  - MTMaterialView (and its MTMaterialLayer) answer -setBlurEnabled:, but the
+//    blur a person sees comes from a backdrop, so the background is taken away
+//    by hiding the panel instead; the border is drawn where the panel was.
+// A border is a CFCoolFolderBorderView added to the panel's superview, so it
+// stays visible while the panel itself is hidden, and it is brought to front
+// once per pass. Every styled panel is remembered in a registry, so a panel
+// that is hidden for the user is still updated and cleaned up later.
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <os/log.h>
 #import <notify.h>
@@ -27,6 +31,22 @@ static os_log_t TweakLog(void) {
     return log;
 }
 
+#pragma mark - Diagnostics, in the live log, for a build that is being tried
+
+#if DEBUG
+// The live log is where a check can hear it: a sandbox refuses SpringBoard the
+// write of a file anywhere outside its own container, so there is no file.
+static void CFDiag(NSString *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    NSString *line = [[NSString alloc] initWithFormat:format arguments:arguments];
+    va_end(arguments);
+    os_log(TweakLog(), "[CF] %{public}@", line);
+}
+#else
+#define CFDiag(...) do { } while (0)
+#endif
+
 #pragma mark - The little of the private classes this needs
 
 @protocol CFCornerRadius <NSObject>
@@ -40,15 +60,20 @@ static os_log_t TweakLog(void) {
 
 @protocol CFDock <NSObject>
 - (UIView *)backgroundView;
+- (void)setBackgroundAlpha:(CGFloat)alpha;
+@end
+
+@protocol CFFolderIconImage <NSObject>
+- (UIView *)backgroundView;
 @end
 
 @interface CFCoolFolderBorderView : UIView
-@property (nonatomic, assign) CGFloat radius;
 - (void)applyRadius:(CGFloat)radius lineWidth:(CGFloat)width color:(UIColor *)color;
 @end
 
 @implementation CFCoolFolderBorderView {
     CAShapeLayer *_stroke;
+    CGFloat _radius;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -72,7 +97,7 @@ static os_log_t TweakLog(void) {
 }
 
 - (void)applyRadius:(CGFloat)radius lineWidth:(CGFloat)width color:(UIColor *)color {
-    self.radius = radius;
+    _radius = radius;
     _stroke.lineWidth = width;
     _stroke.strokeColor = color.CGColor;
     CGFloat scale = self.traitCollection.displayScale;
@@ -88,7 +113,7 @@ static os_log_t TweakLog(void) {
         _stroke.path = NULL;
         return;
     }
-    CGFloat radius = MAX(0.0, self.radius - width / 2.0);
+    CGFloat radius = MAX(0.0, _radius - width / 2.0);
     radius = MIN(radius, MIN(rect.size.width, rect.size.height) / 2.0);
     UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:radius];
     _stroke.path = path.CGPath;
@@ -100,9 +125,11 @@ static os_log_t TweakLog(void) {
 
 typedef struct {
     BOOL enabled;
-    BOOL dockHideBlur;
+    BOOL dockHideBackground;
     BOOL dockBorder;
-    BOOL folderHideBlur;
+    BOOL folderIconHideBackground;
+    BOOL folderIconBorder;
+    BOOL folderHideBackground;
     BOOL folderBorder;
     CGFloat borderWidth;
     CGFloat borderAlpha;
@@ -137,9 +164,11 @@ static CFSettings CFReadSettings(void) {
     CFSettings settings;
     memset(&settings, 0, sizeof(settings));
     settings.enabled = CFPrefBool(CFSTR("Enabled"), YES);
-    settings.dockHideBlur = CFPrefBool(CFSTR("DockHideBlur"), YES);
+    settings.dockHideBackground = CFPrefBool(CFSTR("DockHideBackground"), YES);
     settings.dockBorder = CFPrefBool(CFSTR("DockBorder"), YES);
-    settings.folderHideBlur = CFPrefBool(CFSTR("FolderHideBlur"), NO);
+    settings.folderIconHideBackground = CFPrefBool(CFSTR("FolderIconHideBackground"), YES);
+    settings.folderIconBorder = CFPrefBool(CFSTR("FolderIconBorder"), YES);
+    settings.folderHideBackground = CFPrefBool(CFSTR("FolderHideBackground"), YES);
     settings.folderBorder = CFPrefBool(CFSTR("FolderBorder"), YES);
     settings.borderWidth = (CGFloat)CFPrefNumber(CFSTR("BorderWidth"), 1.0);
     settings.borderAlpha = (CGFloat)CFPrefNumber(CFSTR("BorderAlpha"), 0.35);
@@ -168,52 +197,9 @@ static UIColor *CFBorderColor(NSInteger index) {
     }];
 }
 
-#pragma mark - Material and geometry helpers
+#pragma mark - Geometry helpers
 
-static BOOL CFIsMaterial(UIView *view) {
-    Class material = objc_getClass("MTMaterialView");
-    if (material != Nil && [view isKindOfClass:material]) {
-        return YES;
-    }
-    const char *name = object_getClassName(view);
-    return name != NULL && strstr(name, "MaterialView") != NULL;
-}
-
-static UIView *CFFindMaterial(UIView *root, int depth) {
-    if (CFIsMaterial(root)) {
-        return root;
-    }
-    if (depth <= 0) {
-        return nil;
-    }
-    for (UIView *view in root.subviews) {
-        UIView *found = CFFindMaterial(view, depth - 1);
-        if (found != nil) {
-            return found;
-        }
-    }
-    return nil;
-}
-
-static void CFSetBlur(UIView *root, BOOL enabled) {
-    if (CFIsMaterial(root) && [root respondsToSelector:@selector(setBlurEnabled:)] &&
-        [root respondsToSelector:@selector(isBlurEnabled)]) {
-        @try {
-            id<CFMaterial> material = (id<CFMaterial>)root;
-            if ([material isBlurEnabled] != enabled) {
-                [material setBlurEnabled:enabled];
-            }
-        } @catch (NSException *exception) {
-            os_log(TweakLog(), "setBlurEnabled failed on %{public}s: %{public}s",
-                   object_getClassName(root), exception.reason.UTF8String);
-        }
-    }
-    for (UIView *view in root.subviews) {
-        CFSetBlur(view, enabled);
-    }
-}
-
-static CGFloat CFPanelRadius(UIView *view) {
+static CGFloat CFViewRadius(UIView *view) {
     CGFloat radius = 0.0;
     if ([view respondsToSelector:@selector(_continuousCornerRadius)]) {
         @try {
@@ -228,6 +214,10 @@ static CGFloat CFPanelRadius(UIView *view) {
     return radius;
 }
 
+static BOOL CFNameContains(const char *name, const char *needle) {
+    return name != NULL && strstr(name, needle) != NULL;
+}
+
 static BOOL CFNameEndsWith(const char *name, const char *suffix) {
     if (name == NULL || suffix == NULL) {
         return NO;
@@ -237,112 +227,177 @@ static BOOL CFNameEndsWith(const char *name, const char *suffix) {
     return nameLength >= suffixLength && strcmp(name + nameLength - suffixLength, suffix) == 0;
 }
 
-#pragma mark - Applying
+#pragma mark - Turning a material's blur off
 
-static NSHashTable<UIView *> *CFOutlines(void) {
-    static NSHashTable *outlines;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        outlines = [NSHashTable weakObjectsHashTable];
-    });
-    return outlines;
+static BOOL CFIsMaterial(UIView *view) {
+    Class material = objc_getClass("MTMaterialView");
+    if (material != Nil && [view isKindOfClass:material]) {
+        return YES;
+    }
+    return CFNameContains(object_getClassName(view), "MaterialView");
 }
 
-static CFCoolFolderBorderView *CFOutlineIn(UIView *container) {
-    for (UIView *view in container.subviews) {
-        if ([view isKindOfClass:[CFCoolFolderBorderView class]]) {
-            return (CFCoolFolderBorderView *)view;
+static void CFDisableBlur(UIView *view, int depth) {
+    if (depth > 8) {
+        return;
+    }
+    BOOL material = CFIsMaterial(view);
+    if (material && [view respondsToSelector:@selector(setBlurEnabled:)]) {
+        @try {
+            [(id<CFMaterial>)view setBlurEnabled:NO];
+        } @catch (NSException *exception) {
+            CFDiag(@"setBlurEnabled read failed on %s: %@", object_getClassName(view), exception.reason);
+        }
+    }
+    if (material && [view.layer respondsToSelector:@selector(setBlurEnabled:)]) {
+        @try {
+            [(id<CFMaterial>)view.layer setBlurEnabled:NO];
+        } @catch (NSException *exception) {
+        }
+    }
+    for (UIView *child in view.subviews) {
+        CFDisableBlur(child, depth + 1);
+    }
+}
+
+#pragma mark - What has been styled, so a hidden panel is still looked after
+
+@interface CFAppliedPanel : NSObject
+@property (nonatomic, weak) UIView *panel;      // the view whose background is taken away
+@property (nonatomic, weak) UIView *anchor;     // the view the border traces
+@property (nonatomic, weak) UIView *container;  // the border's superview
+@property (nonatomic, weak) CFCoolFolderBorderView *border;
+@property (nonatomic, copy) NSString *kind;
+@property (nonatomic) BOOL hidPanel;            // the panel is hidden by this tweak, not by iOS
+@end
+
+@implementation CFAppliedPanel
+@end
+
+static NSMutableArray<CFAppliedPanel *> *CFPanels(void) {
+    static NSMutableArray *panels;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        panels = [NSMutableArray array];
+    });
+    return panels;
+}
+
+static CFAppliedPanel *CFPanelFor(UIView *panel) {
+    for (CFAppliedPanel *record in CFPanels()) {
+        if (record.panel == panel) {
+            return record;
         }
     }
     return nil;
 }
 
-#if DEBUG
-static void CFTreeDescription(UIView *view, int depth, NSMutableString *into) {
-    NSString *radius = @"";
-    CGFloat r = CFPanelRadius(view);
-    if (r > 0.5) {
-        radius = [NSString stringWithFormat:@" radius=%.1f", r];
-    }
-    [into appendFormat:@"\n%*s%s %@ blur=%@%@", depth * 2, "", object_getClassName(view),
-                       NSStringFromCGRect(view.frame),
-                       CFIsMaterial(view) ? ([view respondsToSelector:@selector(isBlurEnabled)] ?
-                                             ([(id<CFMaterial>)view isBlurEnabled] ? @"on" : @"off") : @"?") : @"-",
-                       radius];
-    if (depth >= 5) {
-        return;
-    }
-    for (UIView *child in view.subviews) {
-        CFTreeDescription(child, depth + 1, into);
-    }
-}
+#pragma mark - Applying one panel
 
-static void CFDiagnose(UIView *container, UIView *panel) {
-    static NSMutableSet<NSString *> *seen;
+#if DEBUG
+static NSMutableSet<NSString *> *CFSeen(void) {
+    static NSMutableSet *seen;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         seen = [NSMutableSet set];
     });
-    NSString *key = [NSString stringWithFormat:@"%s|%s", object_getClassName(container), object_getClassName(panel)];
-    if ([seen containsObject:key]) {
-        static NSTimeInterval lastLog = 0;
-        NSTimeInterval now = CACurrentMediaTime();
-        if (now - lastLog < 6.0) {
-            return;
-        }
-        lastLog = now;
-        os_log(TweakLog(), "panel %{public}s/%{public}s frame=%{public}@ radius=%{public}.1f",
-               object_getClassName(container), object_getClassName(panel),
-               NSStringFromCGRect(panel.frame), CFPanelRadius(panel));
-        return;
-    }
-    [seen addObject:key];
-    NSMutableString *text = [NSMutableString string];
-    CFTreeDescription(container, 0, text);
-    os_log(TweakLog(), "panel %{public}s/%{public}s tree:%{public}s",
-           object_getClassName(container), object_getClassName(panel), text.UTF8String);
+    return seen;
 }
+#define CFSeenReset() [CFSeen() removeAllObjects]
+#else
+#define CFSeenReset() do { } while (0)
 #endif
 
-static void CFApplyPanel(UIView *container, UIView *panel, BOOL hideBlur, BOOL border, const CFSettings *settings) {
-    if (panel == nil || container == nil) {
+static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
+                         BOOL hideBackground, BOOL border,
+                         const CFSettings *settings) {
+    if (panel == nil || anchor == nil) {
         return;
     }
-    CFSetBlur(panel, !hideBlur);
+    CFAppliedPanel *record = CFPanelFor(panel);
+    if (record == nil) {
+        record = [[CFAppliedPanel alloc] init];
+        record.panel = panel;
+        record.kind = kind;
+        [CFPanels() addObject:record];
+    }
+    UIView *container = record.container;
+    if (container == nil) {
+        container = anchor.superview ?: panel.superview;
+        record.container = container;
+        record.anchor = anchor;
+    }
+    if (container == nil) {
+        return;
+    }
 
-    CFCoolFolderBorderView *outline = CFOutlineIn(container);
+    if (hideBackground) {
+        CFDisableBlur(panel, 0);
+        if (panel.alpha != 0.0) {
+            panel.alpha = 0.0;
+        }
+        // Hidden at once rather than faded out: a folder that is just being opened
+        // draws its panel for a frame or two before the opacity settles, which
+        // reads as a flash of frosted glass. A hidden layer is not drawn at all,
+        // whatever opacity animation iOS is running on it.
+        if (!panel.hidden) {
+            panel.hidden = YES;
+        }
+        record.hidPanel = YES;
+    } else {
+        if (record.hidPanel) {
+            record.hidPanel = NO;
+            panel.hidden = NO;
+        }
+        if (panel.alpha == 0.0) {
+            panel.alpha = 1.0;
+        }
+    }
+
     CGFloat width = border ? settings->borderWidth : 0.0;
     if (width < 0.1) {
-        if (outline != nil) {
-            [outline removeFromSuperview];
+        if (record.border != nil) {
+            [record.border removeFromSuperview];
+            record.border = nil;
         }
         return;
     }
 
-    CGRect rect = [panel convertRect:panel.bounds toView:container];
+    CGRect rect = [anchor convertRect:anchor.bounds toView:container];
     if (rect.size.width < 8.0 || rect.size.height < 8.0) {
         return;
     }
-    CGFloat radius = CFPanelRadius(panel);
+    CGFloat radius = CFViewRadius(anchor);
     if (radius <= 0.5) {
-        radius = CFPanelRadius(container);
+        radius = CFViewRadius(panel);
     }
     if (radius <= 0.5) {
         radius = MIN(rect.size.width, rect.size.height) * 0.16;
     }
 
+    CFCoolFolderBorderView *outline = record.border;
     if (outline == nil) {
         outline = [[CFCoolFolderBorderView alloc] initWithFrame:rect];
         [container addSubview:outline];
-        [CFOutlines() addObject:outline];
+        record.border = outline;
     }
-    outline.frame = rect;
+    if (!CGRectEqualToRect(outline.frame, rect)) {
+        outline.frame = rect;
+    }
     UIColor *color = [CFBorderColor(settings->colorIndex) colorWithAlphaComponent:settings->borderAlpha];
     [outline applyRadius:radius lineWidth:width color:color];
-    [container bringSubviewToFront:outline];
+    if ([container.subviews lastObject] != outline) {
+        [container bringSubviewToFront:outline];
+    }
 
 #if DEBUG
-    CFDiagnose(container, panel);
+    NSString *key = [NSString stringWithFormat:@"%@|%s|%@", kind, object_getClassName(panel),
+                                               NSStringFromCGRect(rect)];
+    if (![CFSeen() containsObject:key]) {
+        [CFSeen() addObject:key];
+        CFDiag(@"%@ %s rect=%@ radius=%.1f hidden=%d anchor=%s", kind, object_getClassName(panel),
+               NSStringFromCGRect(rect), radius, hideBackground, object_getClassName(anchor));
+    }
 #endif
 }
 
@@ -352,33 +407,57 @@ static void CFApplyDock(UIView *dock, const CFSettings *settings) {
         panel = [(id<CFDock>)dock backgroundView];
     }
     if (panel == nil) {
-        panel = CFFindMaterial(dock, 4);
+        return;
     }
-    if (panel == nil) {
-        panel = dock;
+    if (settings->dockHideBackground && [dock respondsToSelector:@selector(setBackgroundAlpha:)]) {
+        @try {
+            [(id<CFDock>)dock setBackgroundAlpha:0.0];
+        } @catch (NSException *exception) {
+        }
     }
-    CFApplyPanel(dock, panel, settings->dockHideBlur, settings->dockBorder, settings);
+    CFApplyPanel(panel, panel, @"dock", settings->dockHideBackground, settings->dockBorder, settings);
 }
 
-static void CFApplyFolder(UIView *background, const CFSettings *settings) {
-    UIView *panel = CFFindMaterial(background, 4);
-    if (panel == nil) {
-        panel = background;
-    }
-    CFApplyPanel(background, panel, settings->folderHideBlur, settings->folderBorder, settings);
+static void CFApplyFolderPanel(UIView *background, const CFSettings *settings) {
+    CFApplyPanel(background, background, @"folder", settings->folderHideBackground,
+                 settings->folderBorder, settings);
 }
+
+static void CFApplyFolderIcon(UIView *iconImage, const CFSettings *settings) {
+    // Only the icon's own background panel is hidden: when the icon carries no
+    // background view of its own, the whole icon is left alone rather than
+    // hidden with it.
+    UIView *panel = nil;
+    if ([iconImage respondsToSelector:@selector(backgroundView)]) {
+        panel = [(id<CFFolderIconImage>)iconImage backgroundView];
+    }
+    if (panel == nil) {
+        panel = iconImage;
+    }
+    BOOL hide = settings->folderIconHideBackground && panel != iconImage;
+    CFApplyPanel(panel, iconImage, @"folderIcon", hide, settings->folderIconBorder, settings);
+}
+
+#pragma mark - Walking what is on screen
 
 static void CFWalkView(UIView *view, const CFSettings *settings, int depth) {
-    if (depth > 40 || view.isHidden || view.alpha < 0.01) {
+    if (depth > 40) {
         return;
     }
     const char *name = object_getClassName(view);
     if (name != NULL) {
         if (strcmp(name, "SBFolderBackgroundView") == 0) {
-            CFApplyFolder(view, settings);
-        } else if (CFNameEndsWith(name, "DockView")) {
+            CFApplyFolderPanel(view, settings);
+        } else if (strcmp(name, "SBFolderIconImageView") == 0) {
+            CFApplyFolderIcon(view, settings);
+        } else if (CFNameEndsWith(name, "DockView") && !CFNameContains(name, "Floating")) {
             CFApplyDock(view, settings);
         }
+    }
+    // A panel this tweak hid is looked at again — that is how it comes back when
+    // the setting is turned off — but nothing inside a hidden view is worth a walk.
+    if (view.isHidden) {
+        return;
     }
     NSArray<UIView *> *subviews = view.subviews;
     if (subviews.count == 0) {
@@ -389,35 +468,273 @@ static void CFWalkView(UIView *view, const CFSettings *settings, int depth) {
     }
 }
 
-static void CFReconcile(void) {
-    static BOOL applied = NO;
-    CFSettings settings = CFReadSettings();
-    if (!settings.enabled && !applied) {
+#pragma mark - A dump of what is really there, on demand
+
+#if DEBUG
+static void CFDumpTree(UIView *view, int depth, const char *tag) {
+    if (view == nil || depth > 12) {
         return;
     }
-    CFSettings effective = settings;
-    if (!settings.enabled) {
-        effective.dockBorder = NO;
-        effective.folderBorder = NO;
-        effective.dockHideBlur = NO;
-        effective.folderHideBlur = NO;
-        effective.borderWidth = 0.0;
+    // No %*s here: the width star is not read as one argument, and the next spec
+    // then takes a plain C string where an object belongs, which crashed SpringBoard.
+    CFDiag(@"%@ d=%d %s f=%@ a=%.2f h=%d", tag, depth, object_getClassName(view),
+           NSStringFromCGRect(view.frame), view.alpha, view.isHidden);
+    for (UIView *child in view.subviews) {
+        CFDumpTree(child, depth + 1, tag);
     }
-    UIApplication *application = [UIApplication sharedApplication];
-    for (UIWindow *window in application.windows) {
+}
+
+static void CFSearch(UIView *view, int depth, int *counts) {
+    if (depth > 40 || view.isHidden) {
+        return;
+    }
+    const char *name = object_getClassName(view);
+    if (name != NULL) {
+        if (CFNameEndsWith(name, "DockView") && !CFNameContains(name, "Floating")) {
+            counts[0]++;
+            if (counts[0] == 1) {
+                id<CFDock> dock = (id<CFDock>)view;
+                UIView *panel = [view respondsToSelector:@selector(backgroundView)] ? [dock backgroundView] : nil;
+                CFDiag(@"DUMP dock %s panel=%s f=%@", name,
+                       panel != nil ? object_getClassName(panel) : "nil",
+                       NSStringFromCGRect(view.frame));
+                if (panel != nil) {
+                    CFDiag(@"DUMP dock panel alpha=%.2f f=%@ layer=%s", panel.alpha,
+                           NSStringFromCGRect(panel.frame), object_getClassName(panel.layer));
+                }
+                CFDumpTree(view, 0, "DUMPdock");
+            }
+        } else if (strcmp(name, "SBFolderBackgroundView") == 0) {
+            counts[1]++;
+            if (counts[1] == 1) {
+                CFDiag(@"DUMP folder %s f=%@ a=%.2f", name, NSStringFromCGRect(view.frame), view.alpha);
+                CFDumpTree(view, 0, "DUMPfolder");
+            }
+        } else if (strcmp(name, "SBFolderIconImageView") == 0) {
+            counts[2]++;
+            if (counts[2] == 1) {
+                id<CFFolderIconImage> icon = (id<CFFolderIconImage>)view;
+                UIView *panel = [view respondsToSelector:@selector(backgroundView)] ? [icon backgroundView] : nil;
+                CFDiag(@"DUMP icon %s panel=%s f=%@ a=%.2f", name,
+                       panel != nil ? object_getClassName(panel) : "nil",
+                       NSStringFromCGRect(view.frame), panel != nil ? panel.alpha : -1.0);
+                CFDumpTree(view, 0, "DUMPicon");
+            }
+        }
+    }
+    for (UIView *child in view.subviews) {
+        CFSearch(child, depth + 1, counts);
+    }
+}
+
+static void CFDump(void) {
+    int counts[3] = {0, 0, 0};
+    int windows = 0;
+    for (UIWindow *window in [UIApplication sharedApplication].windows) {
         if (window.isHidden || window.alpha < 0.01) {
             continue;
         }
-        CFWalkView(window, &effective, 0);
+        windows++;
+        CFSearch(window, 0, counts);
     }
-    if (!settings.enabled) {
-        for (UIView *outline in CFOutlines().allObjects) {
-            [outline removeFromSuperview];
+    CFDiag(@"DUMP windows=%d dock=%d folderPanel=%d folderIcon=%d", windows,
+           counts[0], counts[1], counts[2]);
+}
+#else
+#define CFDump() do { } while (0)
+#endif
+
+static void CFForgetDeadPanels(void) {
+    NSMutableArray *dead = [NSMutableArray array];
+    for (CFAppliedPanel *record in CFPanels()) {
+        if (record.panel == nil || record.container == nil || record.container.window == nil) {
+            [dead addObject:record];
         }
-        [CFOutlines() removeAllObjects];
-        os_log(TweakLog(), "disabled, styles removed");
     }
-    applied = settings.enabled;
+    for (CFAppliedPanel *record in dead) {
+        [record.border removeFromSuperview];
+        [CFPanels() removeObject:record];
+    }
+}
+
+static void CFResetAll(void) {
+    for (CFAppliedPanel *record in CFPanels()) {
+        [record.border removeFromSuperview];
+        if (record.panel != nil) {
+            if (record.hidPanel) {
+                record.hidPanel = NO;
+                record.panel.hidden = NO;
+            }
+            if (record.panel.alpha == 0.0) {
+                record.panel.alpha = 1.0;
+            }
+        }
+    }
+    [CFPanels() removeAllObjects];
+}
+
+#pragma mark - Settings read once, and applied the moment a panel is laid out
+
+static CFSettings CFLiveSettings;
+static BOOL CFLiveSettingsValid = NO;
+static BOOL CFApplying = NO;
+
+static void CFRefreshLiveSettings(void) {
+    CFLiveSettings = CFReadSettings();
+    CFLiveSettingsValid = YES;
+}
+
+static void CFApplyLive(UIView *view) {
+    if (view == nil || CFApplying) {
+        return;
+    }
+    if (!CFLiveSettingsValid) {
+        CFRefreshLiveSettings();
+    }
+    if (!CFLiveSettings.enabled) {
+        return;
+    }
+    const char *name = object_getClassName(view);
+    if (name == NULL) {
+        return;
+    }
+    CFApplying = YES;
+    if (strcmp(name, "SBFolderBackgroundView") == 0) {
+        CFApplyFolderPanel(view, &CFLiveSettings);
+    } else if (strcmp(name, "SBFolderIconImageView") == 0) {
+        CFApplyFolderIcon(view, &CFLiveSettings);
+    } else if (CFNameEndsWith(name, "DockView") && !CFNameContains(name, "Floating")) {
+        CFApplyDock(view, &CFLiveSettings);
+    }
+    CFApplying = NO;
+}
+
+// Laid out is early enough for a panel that is already there: layoutSubviews runs
+// before the frame is drawn, and again on every frame of an animation. A folder
+// builds its panel as it opens, and can show it for a frame before that first
+// layout, so the opacity and the hidden flag are answered too, from the moment it
+// joins a superview: for as long as the setting says the panel goes away, a
+// folder cannot bring it back.
+static void (*CFOriginalFolderPanelLayout)(id, SEL);
+static void (*CFOriginalFolderIconLayout)(id, SEL);
+static void (*CFOriginalDockLayout)(id, SEL);
+static void (*CFOriginalFolderPanelSetAlpha)(id, SEL, CGFloat);
+static void (*CFOriginalFolderPanelSetHidden)(id, SEL, BOOL);
+static void (*CFOriginalFolderPanelDidMoveToSuperview)(id, SEL);
+static void (*CFOriginalFolderIconDidMoveToSuperview)(id, SEL);
+
+static BOOL CFFolderPanelWanted(void) {
+    if (!CFLiveSettingsValid) {
+        CFRefreshLiveSettings();
+    }
+    return CFLiveSettings.enabled && CFLiveSettings.folderHideBackground;
+}
+
+static void CFHookedFolderPanelSetAlpha(id self, SEL _cmd, CGFloat alpha) {
+    BOOL away = CFFolderPanelWanted();
+    if (CFOriginalFolderPanelSetAlpha != NULL) {
+        CFOriginalFolderPanelSetAlpha(self, _cmd, away ? 0.0 : alpha);
+    }
+    if (away) {
+        UIView *panel = (UIView *)self;
+        if (!panel.hidden) {
+            panel.hidden = YES;
+        }
+    }
+}
+
+static void CFHookedFolderPanelSetHidden(id self, SEL _cmd, BOOL hidden) {
+    BOOL wanted = (hidden || CFFolderPanelWanted()) ? YES : NO;
+    if (CFOriginalFolderPanelSetHidden != NULL) {
+        CFOriginalFolderPanelSetHidden(self, _cmd, wanted);
+    }
+}
+
+static void CFHookedFolderPanelDidMoveToSuperview(id self, SEL _cmd) {
+    if (CFOriginalFolderPanelDidMoveToSuperview != NULL) {
+        CFOriginalFolderPanelDidMoveToSuperview(self, _cmd);
+    }
+    CFApplyLive((UIView *)self);
+}
+
+static void CFHookedFolderIconDidMoveToSuperview(id self, SEL _cmd) {
+    if (CFOriginalFolderIconDidMoveToSuperview != NULL) {
+        CFOriginalFolderIconDidMoveToSuperview(self, _cmd);
+    }
+    CFApplyLive((UIView *)self);
+}
+
+static void CFHookedFolderPanelLayout(id self, SEL _cmd) {
+    if (CFOriginalFolderPanelLayout != NULL) {
+        CFOriginalFolderPanelLayout(self, _cmd);
+    }
+    CFApplyLive((UIView *)self);
+}
+
+static void CFHookedFolderIconLayout(id self, SEL _cmd) {
+    if (CFOriginalFolderIconLayout != NULL) {
+        CFOriginalFolderIconLayout(self, _cmd);
+    }
+    CFApplyLive((UIView *)self);
+}
+
+static void CFHookedDockLayout(id self, SEL _cmd) {
+    if (CFOriginalDockLayout != NULL) {
+        CFOriginalDockLayout(self, _cmd);
+    }
+    CFApplyLive((UIView *)self);
+}
+
+static void CFInstallHooks(void) {
+    static BOOL hookedFolderPanel = NO;
+    static BOOL hookedFolderIcon = NO;
+    static BOOL hookedDock = NO;
+    Class cls = Nil;
+    if (!hookedFolderPanel && (cls = objc_getClass("SBFolderBackgroundView")) != Nil) {
+        MSHookMessageEx(cls, @selector(layoutSubviews), (IMP)CFHookedFolderPanelLayout,
+                        (IMP *)&CFOriginalFolderPanelLayout);
+        MSHookMessageEx(cls, @selector(setAlpha:), (IMP)CFHookedFolderPanelSetAlpha,
+                        (IMP *)&CFOriginalFolderPanelSetAlpha);
+        MSHookMessageEx(cls, @selector(setHidden:), (IMP)CFHookedFolderPanelSetHidden,
+                        (IMP *)&CFOriginalFolderPanelSetHidden);
+        MSHookMessageEx(cls, @selector(didMoveToSuperview), (IMP)CFHookedFolderPanelDidMoveToSuperview,
+                        (IMP *)&CFOriginalFolderPanelDidMoveToSuperview);
+        hookedFolderPanel = YES;
+        CFDiag(@"hooked SBFolderBackgroundView");
+    }
+    if (!hookedFolderIcon && (cls = objc_getClass("SBFolderIconImageView")) != Nil) {
+        MSHookMessageEx(cls, @selector(layoutSubviews), (IMP)CFHookedFolderIconLayout,
+                        (IMP *)&CFOriginalFolderIconLayout);
+        MSHookMessageEx(cls, @selector(didMoveToSuperview), (IMP)CFHookedFolderIconDidMoveToSuperview,
+                        (IMP *)&CFOriginalFolderIconDidMoveToSuperview);
+        hookedFolderIcon = YES;
+    }
+    if (!hookedDock && (cls = objc_getClass("SBDockView")) != Nil) {
+        MSHookMessageEx(cls, @selector(layoutSubviews), (IMP)CFHookedDockLayout,
+                        (IMP *)&CFOriginalDockLayout);
+        hookedDock = YES;
+    }
+}
+
+static void CFReconcile(void) {
+    static BOOL hadPanels = NO;
+    CFRefreshLiveSettings();
+    if (!CFLiveSettings.enabled) {
+        if (hadPanels) {
+            CFResetAll();
+            CFDiag(@"disabled, every style removed");
+            hadPanels = NO;
+        }
+        return;
+    }
+    hadPanels = YES;
+    for (UIWindow *window in [UIApplication sharedApplication].windows) {
+        if (window.isHidden || window.alpha < 0.01) {
+            continue;
+        }
+        CFWalkView(window, &CFLiveSettings, 0);
+    }
+    CFForgetDeadPanels();
 }
 
 #pragma mark - Life cycle
@@ -443,16 +760,32 @@ static dispatch_source_t CFTimer(void) {
 }
 
 static void CFStart(void) {
+    CFInstallHooks();
     CFTimer();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CFInstallHooks();
         CFReconcile();
     });
     static int token = 0;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         notify_register_dispatch(APELIN_PACKAGE_ID "/changed", &token, dispatch_get_main_queue(), ^(int note) {
-            os_log(TweakLog(), "settings changed, applying");
+            (void)note;
+            CFDiag(@"settings changed");
+            CFLiveSettingsValid = NO;
+            CFSeenReset();
             CFReconcile();
+#if DEBUG
+            // A build that is being tried logs what is on screen for a few
+            // seconds after a setting is written, so a check can hear it.
+            for (int pass = 0; pass < 3; pass++) {
+                double delay = 0.5 * (double)(pass + 1);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    CFDump();
+                });
+            }
+#endif
         });
     });
 }
@@ -469,6 +802,7 @@ static void HookedDidFinishLaunching(id self, SEL _cmd, id application) {
 
 __attribute__((constructor)) static void TweakInitialize(void) {
     os_log(TweakLog(), "ApelinLoaded %{public}s in %{public}s", APELIN_BUILD_ID, getprogname());
+    CFDiag(@"loaded %s in %s", APELIN_BUILD_ID, getprogname());
 
     Class springBoard = objc_getClass("SpringBoard");
     if (springBoard != Nil) {
@@ -478,8 +812,6 @@ __attribute__((constructor)) static void TweakInitialize(void) {
                         (IMP *)&OriginalDidFinishLaunching);
         return;
     }
-    // Loaded somewhere the filter names but SpringBoard is not: still start,
-    // since the dock and folder views live in the host that owns them.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CFStart();
     });
