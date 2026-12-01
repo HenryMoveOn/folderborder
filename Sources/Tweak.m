@@ -224,24 +224,6 @@ static CGFloat CFViewRadius(UIView *view) {
     return radius;
 }
 
-// The view a folder's panel is traced from carries no corner radius of its own: the
-// rounded shape belongs to the material view inside it. Take the largest radius the
-// children report, which is the one the panel is actually drawn with.
-static CGFloat CFSubtreeRadius(UIView *view, UIView *skip) {
-    CGFloat radius = 0.0;
-    for (UIView *child in view.subviews) {
-        if (child == skip) {
-            continue;
-        }
-        CGFloat childRadius = CFViewRadius(child);
-        if (childRadius <= 0.5) {
-            childRadius = CFSubtreeRadius(child, skip);
-        }
-        radius = MAX(radius, childRadius);
-    }
-    return radius;
-}
-
 static BOOL CFNameContains(const char *name, const char *needle) {
     return name != NULL && strstr(name, needle) != NULL;
 }
@@ -572,48 +554,15 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         radius = CFViewRadius(panel);
     }
     if (radius <= 0.5) {
-        radius = CFSubtreeRadius(anchor, record.border);
-    }
-    if (radius <= 0.5) {
-        radius = CFSubtreeRadius(panel, record.border);
-    }
-    if (radius <= 0.5) {
-        // A squared icon's continuous corner is about 22.4% of its side.
-        radius = MIN(rect.size.width, rect.size.height) * 0.2237;
+        radius = MIN(rect.size.width, rect.size.height) * 0.16;
     }
 #if DEBUG
     {
-        static NSMutableSet *seenKinds = nil;
-        if (seenKinds == nil) {
-            seenKinds = [NSMutableSet set];
-        }
-        NSString *key = [NSString stringWithFormat:@"%s|%p", kind.UTF8String, (__bridge void *)container];
-        if (![seenKinds containsObject:key] && seenKinds.count < 30) {
-            [seenKinds addObject:key];
-            CFDiagFile("radius %s used=%.2f rect=%s", kind.UTF8String, radius,
-                       NSStringFromCGRect(rect).UTF8String);
-            UIView *probe[3] = { container, anchor, panel };
-            const char *tags[3] = { "container", "anchor", "panel" };
-            for (int i = 0; i < 3; i++) {
-                UIView *view = probe[i];
-                if (view == nil) {
-                    continue;
-                }
-                CFDiagFile("  %s %s b=%s cr=%.2f ccr=%.2f", tags[i], object_getClassName(view),
-                           NSStringFromCGRect(view.bounds).UTF8String, view.layer.cornerRadius,
-                           CFViewRadius(view));
-                NSArray<UIView *> *children = view.subviews;
-                NSUInteger limit = MIN(children.count, (NSUInteger)8);
-                for (NSUInteger j = 0; j < limit; j++) {
-                    UIView *child = children[j];
-                    if (child == (UIView *)record.border) {
-                        continue;
-                    }
-                    CFDiagFile("    %s[%lu] %s b=%s cr=%.2f ccr=%.2f", tags[i], (unsigned long)j,
-                               object_getClassName(child), NSStringFromCGRect(child.bounds).UTF8String,
-                               child.layer.cornerRadius, CFViewRadius(child));
-                }
-            }
+        static NSString *lastRadiusKey = nil;
+        NSString *key = [NSString stringWithFormat:@"%s|%p|%.2f", kind.UTF8String, (__bridge void *)container, radius];
+        if (![key isEqualToString:lastRadiusKey]) {
+            lastRadiusKey = key;
+            CFDiagFile("radius %s %.2f rect=%s", kind.UTF8String, radius, NSStringFromCGRect(rect).UTF8String);
         }
     }
 #endif
