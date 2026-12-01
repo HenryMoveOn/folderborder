@@ -342,8 +342,8 @@ static void CFInstallHiddenHooksForClass(Class cls);
 // whole way, so it is left where it is rather than taken away and made again, which
 // is what used to blink across the whole screen when the folder closed.
 static NSHashTable *CFFolderPanels = nil;
-static NSHashTable *CFTransitionIcons = nil;
 static BOOL CFRetryPending = NO;
+static CFAbsoluteTime CFRetryDue = 0;
 // When a folder was last made or taken away. A folder's close animation runs on
 // after its panel is gone, so time is kept of it.
 static CFAbsoluteTime CFFolderChangeTime = 0;
@@ -364,28 +364,30 @@ static void CFTrackFolderPanel(UIView *panel) {
     [CFFolderPanels addObject:panel];
 }
 
-// The panel of a folder is made as the folder opens and is gone again once it has
-// closed, so one of them attached to a window means a folder is opening, open or
-// closing.
-static BOOL CFFolderViewOnScreen(void) {
-    for (UIView *panel in CFFolderPanels.allObjects) {
-        if (panel.superview != nil && panel.window != nil) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
 static void CFScheduleRetryAfter(double delay) {
-    if (CFRetryPending) {
+    CFAbsoluteTime due = CFAbsoluteTimeGetCurrent() + delay;
+    if (CFRetryPending && CFRetryDue <= due) {
+        // One is already booked no later than this: a folder's transition asking for
+        // a frame-by-frame look still gets its look, and never several at once.
         return;
     }
     CFRetryPending = YES;
+    CFRetryDue = due;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         CFRetryPending = NO;
+        CFRetryDue = 0;
         CFReconcile();
     });
+}
+
+// While a folder is opening or closing the icon under its outline is scaled on every
+// frame, so the stroke has to be worked out again on every frame too: a pass every
+// 50 ms is what keeps it from being drawn at the width of a frame that has gone.
+static void CFScheduleFrameRetry(void) {
+    if ((CFAbsoluteTimeGetCurrent() - CFFolderChangeTime) < CFFolderSettleWindow) {
+        CFScheduleRetryAfter(0.05);
+    }
 }
 
 static void CFScheduleRetry(void) {
@@ -435,80 +437,37 @@ static int CFViewRestFailure(UIView *view, BOOL frameToo) {
     return CFRestFine;
 }
 
-// The icon itself is followed down to its frame, since a folder's transition may
-// move the icon rather than scale it. The views above it are looked at for a scale
-// only, except while a folder is moving: swiping the home screen sets their frames
-// again on every frame and their drawing trails by one, which is not a folder
-// opening. Judging them by their frames took the outline off whichever icons
-// happened to be under the finger, which is why borders went missing while
-// scrolling; judging them by a scale alone missed a folder transition that carries
-// the icon inside a view it resizes, which drew the border at the folder's size and
-// left it thick on the way back.
-static int CFOutlineBlockFailure(UIView *anchor, BOOL framesAbove) {
-    int failure = CFViewRestFailure(anchor, YES);
-    if (failure != CFRestFine) {
-        return failure;
-    }
-    UIView *cursor = anchor.superview;
-    for (int level = 1; level < 3 && cursor != nil; level++, cursor = cursor.superview) {
-        failure = CFViewRestFailure(cursor, framesAbove);
-        if (failure != CFRestFine) {
-            return failure;
+// The outline rides its icon. An icon that is being scaled — by a folder's
+// transition, or inside a view the transition resizes — takes the outline with it,
+// and a stroke drawn at the chosen width is then drawn at that width times the
+// scale: thick on the way in, thin on the way out, and thick for as long as the
+// scale is frozen by the coarse pass. So the stroke is divided by whatever scale the
+// icon and the views above it are drawn at, and it is drawn on every pass rather
+// than held back. Holding it back was the thick border the eye caught on the way
+// back and the beat-late outline it came with.
+static CGFloat CFOutlineScale(UIView *anchor) {
+    CGFloat scale = 1.0;
+    for (UIView *view = anchor; view != nil; view = view.superview) {
+        CALayer *presented = view.layer.presentationLayer;
+        CATransform3D transform = presented != nil ? presented.transform : view.layer.transform;
+        if (transform.m11 > 0.01 && transform.m22 > 0.01) {
+            scale *= transform.m11;
+        }
+        if (view == view.window) {
+            break;
         }
     }
-    return CFRestFine;
-}
-
-// A folder is moving from the moment its panel appears until a while after it has
-// gone: the panel is taken away before the icon it belongs to has finished
-// shrinking back.
-static BOOL CFFolderMoving(void) {
-    if (CFFolderViewOnScreen()) {
-        return YES;
-    }
-    return (CFAbsoluteTimeGetCurrent() - CFFolderChangeTime) < CFFolderSettleWindow;
+    return scale > 0.05 ? scale : 1.0;
 }
 
 // Called with the view that would carry the outline. An animation ends without
-// anything this tweak hears about, so a look again is booked whenever one is in
-// the way.
-static int CFLastBlockFailure = CFRestFine;
-
+// anything this tweak hears about, so a look again is booked while one is running.
 static BOOL CFOutlineAllowed(UIView *anchor) {
-    BOOL moving = CFFolderMoving();
-    int failure = CFOutlineBlockFailure(anchor, moving);
-    CFLastBlockFailure = failure;
-    if (failure != CFRestFine) {
-        // Only a folder's own icon is scaled this way, so only it is remembered:
-        // it comes to rest inside the folder, where no outline belongs.
-        if (moving) {
-            if (CFTransitionIcons == nil) {
-                CFTransitionIcons = [NSHashTable weakObjectsHashTable];
-            }
-            [CFTransitionIcons addObject:anchor];
-        }
-        if ((anchor.window != nil && !anchor.isHidden) ||
-            (CFAbsoluteTimeGetCurrent() - CFFolderChangeTime) < CFFolderSettleWindow) {
-            // The folder's own icon has no window at all while the folder is open and
-            // until the close animation has put it back: asked for again even then,
-            // or its border waits for the next coarse pass and appears well after the
-            // icon has landed, which reads as a late pop.
-            CFScheduleRetry();
-        }
-        return NO;
-    }
-    // Remembered while a folder was on screen: kept back for as long as that folder
-    // is open, and released the moment the icon has finished shrinking back — the
-    // settle window is not waited out, which used to leave the folder's own border
-    // arriving about a second after the icon had already stopped.
-    if (CFFolderViewOnScreen() && CFTransitionIcons != nil &&
-        [CFTransitionIcons containsObject:anchor]) {
-        CFLastBlockFailure = CFRestScaled;
+    if (CFViewRestFailure(anchor, NO) == CFRestAbsent) {
+        // Its icon is not on the screen at all. The outline it already has is the one
+        // it comes back with, and drawing here would be drawing nowhere.
         CFScheduleRetry();
         return NO;
-    }
-    if (CFTransitionIcons != nil) {
-        [CFTransitionIcons removeObject:anchor];
     }
     return YES;
 }
@@ -576,16 +535,10 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     CGFloat width = border ? settings->borderWidth : 0.0;
     // A border that traces something other than the panel this tweak hides — a
     // folder's home screen icon — goes inside that icon instead of beside it, so
-    // the icon's own frame, alpha and hidden flag carry it. Beside the icon it
-    // hung in the air for a frame while the folder opened, then blinked out.
+    // the icon's own frame, alpha, hidden flag and scale carry it. Beside the icon
+    // it hung in the air for a frame while the folder opened, then blinked out.
     BOOL insideAnchor = (anchor != panel);
     if (width >= 0.1 && insideAnchor && !CFOutlineAllowed(anchor)) {
-        // Left exactly as it is, and not drawn this pass. A folder's own home
-        // screen icon stays in its window at rest while the folder is open, so its
-        // outline needs neither hiding nor taking away: hidden or made again, it
-        // would have to come back after the icon has landed, which is the beat late
-        // the eye catches. Its last frame is the good one — a scaled draw is what
-        // this branch refuses — so nothing has to be put right afterwards either.
         return;
     }
     if (width < 0.1) {
@@ -646,8 +599,14 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     }
     record.container = container;
     record.anchor = anchor;
+    // The icon's own scale is taken out of the stroke so the outline keeps the width
+    // it was given, whatever the folder's transition is doing to the icon.
+    CGFloat drawWidth = width;
+    if (insideAnchor) {
+        drawWidth = width / CFOutlineScale(anchor);
+    }
     UIColor *color = [CFBorderColor(settings->colorIndex) colorWithAlphaComponent:settings->borderAlpha];
-    [outline applyRadius:radius lineWidth:width color:color];
+    [outline applyRadius:radius lineWidth:drawWidth color:color];
     if ([container.subviews lastObject] != outline) {
         [container bringSubviewToFront:outline];
     }
@@ -660,6 +619,11 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     }
     if (outline.alpha < 1.0 && outline.layer.animationKeys.count == 0) {
         outline.alpha = 1.0;
+    }
+    if (insideAnchor) {
+        // A folder transition scales the icon the outline sits in; look again on the
+        // next frame instead of waiting for the coarse pass.
+        CFScheduleFrameRetry();
     }
 
 #if DEBUG
