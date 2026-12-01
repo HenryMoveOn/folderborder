@@ -269,6 +269,7 @@ static void CFDisableBlur(UIView *view, int depth) {
 @property (nonatomic, weak) CFCoolFolderBorderView *border;
 @property (nonatomic, copy) NSString *kind;
 @property (nonatomic) BOOL hidPanel;            // the panel is hidden by this tweak, not by iOS
+@property (nonatomic) BOOL borderHeld;          // the outline is in place but out of sight
 @end
 
 @implementation CFAppliedPanel
@@ -491,13 +492,20 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     BOOL insideAnchor = (anchor != panel);
     if (width >= 0.1 && insideAnchor && !CFOutlineAllowed(anchor)) {
         CFDiagIconState(anchor, "hold");
-        if (record.border != nil) {
-            [record.border removeFromSuperview];
-            record.border = nil;
+        // Kept inside the icon and hidden, not taken away: a folder that closes
+        // brings every outline on the home screen back in one pass, and outlines
+        // that have to be made and added again each time pop in a frame late,
+        // which reads as a flash of borders over the whole screen.
+        if (record.border != nil && !record.borderHeld) {
+            record.borderHeld = YES;
+            if (!record.border.isHidden) {
+                record.border.hidden = YES;
+            }
         }
         return;
     }
     if (width < 0.1) {
+        record.borderHeld = NO;
         if (record.border != nil) {
             [record.border removeFromSuperview];
             record.border = nil;
@@ -546,6 +554,25 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     [outline applyRadius:radius lineWidth:width color:color];
     if ([container.subviews lastObject] != outline) {
         [container bringSubviewToFront:outline];
+    }
+    // Coming back from a hold, the whole home screen's outlines show up in this
+    // one pass; faded in over a fraction of a second they read as the screen
+    // settling rather than as a flash of borders.
+    BOOL restoring = record.borderHeld;
+    record.borderHeld = NO;
+    if (outline.isHidden) {
+        outline.hidden = NO;
+    }
+    if (restoring) {
+        outline.alpha = 0.0;
+        [UIView animateWithDuration:0.22
+                              delay:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut |
+                                     UIViewAnimationOptionBeginFromCurrentState |
+                                     UIViewAnimationOptionAllowUserInteraction)
+                         animations:^{
+            outline.alpha = 1.0;
+        } completion:nil];
     }
 
 #if DEBUG
