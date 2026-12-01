@@ -17,6 +17,7 @@
 // that is hidden for the user is still updated and cleaned up later.
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <stdio.h>
 #import <objc/runtime.h>
 #import <os/log.h>
 #import <notify.h>
@@ -45,6 +46,35 @@ static void CFDiag(NSString *format, ...) {
 }
 #else
 #define CFDiag(...) do { } while (0)
+#endif
+
+#if DEBUG
+// The live log is only heard while it listens, and the moment a folder closes is
+// over in a second: this keeps the same decisions in a file, one line for each
+// time an outline changes state, so what happened can be read afterwards. SpringBoard
+// writes it as root under /private/var/tmp, where nothing of the tweak's own could.
+static void CFDiagFile(const char *format, ...) {
+    static FILE *file = NULL;
+    static BOOL opened = NO;
+    static int lines = 0;
+    if (!opened) {
+        opened = YES;
+        file = fopen("/private/var/tmp/coolfolder.log", "w");
+    }
+    if (file == NULL || lines > 8000) {
+        return;
+    }
+    lines++;
+    fprintf(file, "%.2f ", CFAbsoluteTimeGetCurrent());
+    va_list arguments;
+    va_start(arguments, format);
+    vfprintf(file, format, arguments);
+    va_end(arguments);
+    fputc('\n', file);
+    fflush(file);
+}
+#else
+#define CFDiagFile(...) do { } while (0)
 #endif
 
 #pragma mark - The little of the private classes this needs
@@ -330,6 +360,7 @@ static void CFTrackFolderPanel(UIView *panel) {
         CFFolderPanels = [NSHashTable weakObjectsHashTable];
     }
     CFFolderChangeTime = CFAbsoluteTimeGetCurrent();
+    CFDiagFile("panel+ %p", (__bridge void *)panel);
     [CFFolderPanels addObject:panel];
 }
 
@@ -369,18 +400,28 @@ static void CFScheduleRetry(void) {
 // a thick border on the way in, a thin one on the way out. Opacity is not this
 // rule's business — an outline inside an icon that fades rides the fade and looks
 // right the whole way, so a fading icon keeps its outline.
-static BOOL CFViewIsAtRest(UIView *view) {
+enum {
+    CFRestFine = 0,
+    CFRestAbsent = 1,
+    CFRestScaled = 2,
+    CFRestMoved = 4,
+};
+
+static int CFViewRestFailure(UIView *view, BOOL frameToo) {
     if (view == nil || view.isHidden || view.window == nil) {
-        return NO;
+        return CFRestAbsent;
     }
     CALayer *layer = view.layer;
     CALayer *presentation = layer.presentationLayer;
     if (presentation == nil) {
-        return YES;
+        return CFRestFine;
     }
     if (fabs(presentation.transform.m11 - 1.0) > 0.03 ||
         fabs(presentation.transform.m22 - 1.0) > 0.03) {
-        return NO;
+        return CFRestScaled;
+    }
+    if (!frameToo) {
+        return CFRestFine;
     }
     CGRect presented = presentation.bounds;
     if (presented.size.width > 1.0 && presented.size.height > 1.0) {
@@ -388,22 +429,31 @@ static BOOL CFViewIsAtRest(UIView *view) {
             fabs(presented.size.height - layer.bounds.size.height) > 1.0 ||
             fabs(presentation.position.x - layer.position.x) > 1.0 ||
             fabs(presentation.position.y - layer.position.y) > 1.0) {
-            return NO;
+            return CFRestMoved;
         }
     }
-    return YES;
+    return CFRestFine;
 }
 
-// An animation on a view above the icon moves the icon too: the folder transition
-// scales the icon's own superview as often as the icon itself.
-static BOOL CFViewAndAncestorsAtRest(UIView *view, int levels) {
-    UIView *cursor = view;
-    for (int level = 0; level < levels && cursor != nil; level++, cursor = cursor.superview) {
-        if (!CFViewIsAtRest(cursor)) {
-            return NO;
+// The icon itself is followed down to its frame, since a folder's transition may
+// move the icon rather than scale it. The views above it are looked at for a scale
+// only: swiping the home screen sets their frames again on every frame and their
+// drawing trails by one, which is not a folder opening. Judging them by their
+// frames took the outline off whichever icons happened to be under the finger,
+// which is why borders went missing while scrolling.
+static int CFOutlineBlockFailure(UIView *anchor) {
+    int failure = CFViewRestFailure(anchor, YES);
+    if (failure != CFRestFine) {
+        return failure;
+    }
+    UIView *cursor = anchor.superview;
+    for (int level = 1; level < 3 && cursor != nil; level++, cursor = cursor.superview) {
+        failure = CFViewRestFailure(cursor, NO);
+        if (failure != CFRestFine) {
+            return failure;
         }
     }
-    return YES;
+    return CFRestFine;
 }
 
 // A folder is moving from the moment its panel appears until a while after it has
@@ -419,12 +469,15 @@ static BOOL CFFolderMoving(void) {
 // Called with the view that would carry the outline. An animation ends without
 // anything this tweak hears about, so a look again is booked whenever one is in
 // the way.
+static int CFLastBlockFailure = CFRestFine;
+
 static BOOL CFOutlineAllowed(UIView *anchor) {
-    BOOL folder = CFFolderMoving();
-    if (!CFViewAndAncestorsAtRest(anchor, 3)) {
-        // Only a folder's own icon is moved this way, so only it is remembered:
+    int failure = CFOutlineBlockFailure(anchor);
+    CFLastBlockFailure = failure;
+    if (failure != CFRestFine) {
+        // Only a folder's own icon is scaled this way, so only it is remembered:
         // it comes to rest inside the folder, where no outline belongs.
-        if (folder) {
+        if (CFFolderMoving() && failure == CFRestScaled) {
             if (CFTransitionIcons == nil) {
                 CFTransitionIcons = [NSHashTable weakObjectsHashTable];
             }
@@ -435,7 +488,13 @@ static BOOL CFOutlineAllowed(UIView *anchor) {
         }
         return NO;
     }
-    if (folder && CFTransitionIcons != nil && [CFTransitionIcons containsObject:anchor]) {
+    // Remembered while a folder was on screen: kept back for as long as that folder
+    // is open, and released the moment the icon has finished shrinking back — the
+    // settle window is not waited out, which used to leave the folder's own border
+    // arriving about a second after the icon had already stopped.
+    if (CFFolderViewOnScreen() && CFTransitionIcons != nil &&
+        [CFTransitionIcons containsObject:anchor]) {
+        CFLastBlockFailure = CFRestScaled;
         CFScheduleRetry();
         return NO;
     }
@@ -542,6 +601,8 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         // which reads as a flash of borders over the whole screen.
         if (record.border != nil && !record.borderHeld) {
             record.borderHeld = YES;
+            CFDiagFile("hold %s why=%d f=%@", object_getClassName(anchor), CFLastBlockFailure,
+                       NSStringFromCGRect([anchor convertRect:anchor.bounds toView:anchor.window]));
             if (!record.border.isHidden) {
                 record.border.hidden = YES;
             }
@@ -559,12 +620,21 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
 
     UIView *container = insideAnchor ? anchor : (anchor.superview ?: panel.superview);
     if (container == nil) {
+        if (insideAnchor) {
+            CFScheduleRetry();
+        }
         return;
     }
 
     CGRect rect = insideAnchor ? anchor.bounds
                                : [anchor convertRect:anchor.bounds toView:container];
     if (rect.size.width < 8.0 || rect.size.height < 8.0) {
+        // An icon that has just been laid out is measured before it has its size,
+        // and a border made there would be a speck. Asked for again shortly rather
+        // than left to the coarse pass, which is long enough to see as a gap.
+        if (insideAnchor) {
+            CFScheduleRetry();
+        }
         return;
     }
     CGFloat radius = CFViewRadius(anchor);
@@ -585,6 +655,9 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         outline = [[CFCoolFolderBorderView alloc] initWithFrame:rect];
         [container addSubview:outline];
         record.border = outline;
+        if (insideAnchor) {
+            CFDiagFile("new %s f=%@", object_getClassName(anchor), NSStringFromCGRect(rect));
+        }
     }
     if (!CGRectEqualToRect(outline.frame, rect)) {
         outline.frame = rect;
@@ -608,8 +681,10 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         outline.hidden = NO;
     }
     if (restoring) {
+        CFDiagFile("back %s f=%@", object_getClassName(anchor),
+                   NSStringFromCGRect([anchor convertRect:anchor.bounds toView:anchor.window]));
         outline.alpha = 0.0;
-        [UIView animateWithDuration:0.15
+        [UIView animateWithDuration:0.3
                               delay:0.0
                             options:(UIViewAnimationOptionCurveEaseOut |
                                      UIViewAnimationOptionBeginFromCurrentState |
@@ -781,6 +856,9 @@ static void CFForgetDeadPanels(void) {
         }
     }
     for (CFAppliedPanel *record in dead) {
+        if (record.border != nil) {
+            CFDiagFile("drop %s", record.kind != nil ? record.kind.UTF8String : "?");
+        }
         [record.border removeFromSuperview];
         [CFPanels() removeObject:record];
     }
@@ -993,6 +1071,7 @@ static void CFHookedFolderPanelDidMoveToSuperview(id self, SEL _cmd) {
     // covered get their outlines back once the close animation it starts has run.
     if ([(UIView *)self superview] == nil) {
         CFFolderChangeTime = CFAbsoluteTimeGetCurrent();
+        CFDiagFile("panel- %p", (__bridge void *)self);
         CFScheduleRetryAfter(0.05);
     }
 }
