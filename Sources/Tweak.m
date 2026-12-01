@@ -300,7 +300,6 @@ static void CFDisableBlur(UIView *view, int depth) {
 @property (nonatomic, copy) NSString *kind;
 @property (nonatomic) BOOL hidPanel;            // the panel is hidden by this tweak, not by iOS
 @property (nonatomic) BOOL borderHeld;          // the outline is in place but out of sight
-@property (nonatomic) BOOL borderSawAbsent;      // its icon had no window at some point
 @end
 
 @implementation CFAppliedPanel
@@ -532,20 +531,6 @@ static NSMutableSet<NSString *> *CFSeen(void) {
 #define CFSeenReset() do { } while (0)
 #endif
 
-#if DEBUG
-static void CFDiagIconState(UIView *anchor, const char *decision) {
-    CALayer *layer = anchor.layer;
-    CALayer *presentation = layer.presentationLayer;
-    CGFloat opacity = presentation != nil ? presentation.opacity : -1.0;
-    CGFloat scale = presentation != nil ? presentation.transform.m22 : -1.0;
-    BOOL folder = CFFolderViewOnScreen();
-    CFDiagFile("%s %p h=%d a=%.2f po=%.2f sc=%.3f inwin=%d fv=%d", decision, (__bridge void *)anchor,
-               anchor.isHidden, anchor.alpha, opacity, scale, anchor.window != nil, folder);
-}
-#else
-#define CFDiagIconState(anchor, decision) do { } while (0)
-#endif
-
 static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
                          BOOL hideBackground, BOOL border,
                          const CFSettings *settings) {
@@ -594,20 +579,7 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     // the icon's own frame, alpha and hidden flag carry it. Beside the icon it
     // hung in the air for a frame while the folder opened, then blinked out.
     BOOL insideAnchor = (anchor != panel);
-    {
-        static void *lastAnchor = NULL;
-        static void *lastPanel = NULL;
-        if ((__bridge void *)anchor != lastAnchor || (__bridge void *)panel != lastPanel) {
-            lastAnchor = (__bridge void *)anchor;
-            lastPanel = (__bridge void *)panel;
-            CFDiagFile("pair panel=%p anchor=%p inside=%d", (__bridge void *)panel,
-                       (__bridge void *)anchor, insideAnchor);
-        }
-    }
     if (width >= 0.1 && insideAnchor && !CFOutlineAllowed(anchor)) {
-        CFDiagIconState(anchor, "hold");
-        CFDiagFile("hold %p %s why=%d border=%d held=%d", (__bridge void *)anchor,
-                   object_getClassName(anchor), CFLastBlockFailure, record.border != nil, record.borderHeld);
         // Left exactly as it is, and not drawn this pass. A folder's own home
         // screen icon stays in its window at rest while the folder is open, so its
         // outline needs neither hiding nor taking away: hidden or made again, it
@@ -674,9 +646,6 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     }
     record.container = container;
     record.anchor = anchor;
-    if (insideAnchor && CFFolderMoving()) {
-        CFDiagIconState(anchor, "draw");
-    }
     UIColor *color = [CFBorderColor(settings->colorIndex) colorWithAlphaComponent:settings->borderAlpha];
     [outline applyRadius:radius lineWidth:width color:color];
     if ([container.subviews lastObject] != outline) {
