@@ -608,19 +608,12 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         CFDiagIconState(anchor, "hold");
         CFDiagFile("hold %p %s why=%d border=%d held=%d", (__bridge void *)anchor,
                    object_getClassName(anchor), CFLastBlockFailure, record.border != nil, record.borderHeld);
-        // Kept inside the icon and hidden, not taken away: a folder that closes
-        // brings every outline on the home screen back in one pass, and outlines
-        // that have to be made and added again each time pop in a frame late,
-        // which reads as a flash of borders over the whole screen.
-        if (record.border != nil && !record.borderHeld) {
-            record.borderHeld = YES;
-            record.borderSawAbsent = YES;
-            CFDiagFile("hold %s why=%d f=%s", object_getClassName(anchor), CFLastBlockFailure,
-                       NSStringFromCGRect([anchor convertRect:anchor.bounds toView:anchor.window]).UTF8String);
-            if (!record.border.isHidden) {
-                record.border.hidden = YES;
-            }
-        }
+        // Left exactly as it is, and not drawn this pass. A folder's own home
+        // screen icon stays in its window at rest while the folder is open, so its
+        // outline needs neither hiding nor taking away: hidden or made again, it
+        // would have to come back after the icon has landed, which is the beat late
+        // the eye catches. Its last frame is the good one — a scaled draw is what
+        // this branch refuses — so nothing has to be put right afterwards either.
         return;
     }
     if (width < 0.1) {
@@ -665,7 +658,6 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         outline = nil;
         record.border = nil;
     }
-    BOOL fresh = (outline == nil);
     if (outline == nil) {
         outline = [[CFCoolFolderBorderView alloc] initWithFrame:rect];
         [container addSubview:outline];
@@ -690,39 +682,14 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     if ([container.subviews lastObject] != outline) {
         [container bringSubviewToFront:outline];
     }
-    // Coming back from a hold, the whole home screen's outlines show up in this
-    // one pass; faded in over a fraction of a second they read as the screen
-    // settling rather than as a flash of borders.
-    BOOL restoring = record.borderHeld;
+    // Shown at once, never faded in: a fade is a beat the eye reads as the outline
+    // arriving after its icon. A folder transition now leaves outlines alone, so
+    // there is nothing to soften.
     record.borderHeld = NO;
-    BOOL wasHidden = outline.isHidden;
     if (outline.isHidden) {
         outline.hidden = NO;
     }
-    // Anything that comes back as visible without having been handed back to us —
-    // the folder's own icon, whose outline is not drawn at all while it has no
-    // window and is simply there again when the icon lands — would otherwise
-    // appear in one frame, which reads as a pop next to the icon.
-    BOOL appeared = restoring || (CFFolderMoving() && (fresh || wasHidden || record.borderSawAbsent));
-    record.borderSawAbsent = NO;
-    if (restoring) {
-        CFDiagFile("back %s f=%s", object_getClassName(anchor),
-                   NSStringFromCGRect([anchor convertRect:anchor.bounds toView:anchor.window]).UTF8String);
-    }
-    if (appeared) {
-        outline.alpha = 0.0;
-        [UIView animateWithDuration:0.3
-                              delay:0.0
-                            options:(UIViewAnimationOptionCurveEaseOut |
-                                     UIViewAnimationOptionBeginFromCurrentState |
-                                     UIViewAnimationOptionAllowUserInteraction)
-                         animations:^{
-            outline.alpha = 1.0;
-        } completion:nil];
-    } else if (outline.alpha < 1.0 && outline.layer.animationKeys.count == 0) {
-        // A fade that never ran — the icon went out of the window between setting
-        // the alpha and the animation — would otherwise leave this outline
-        // invisible for good.
+    if (outline.alpha < 1.0 && outline.layer.animationKeys.count == 0) {
         outline.alpha = 1.0;
     }
 
