@@ -228,6 +228,26 @@ static BOOL CFNameContains(const char *name, const char *needle) {
     return name != NULL && strstr(name, needle) != NULL;
 }
 
+// The view a folder's panel is traced from carries no corner radius of its own: the
+// rounded shape belongs to the material view inside it. The largest radius the
+// children report is the one the panel is actually drawn with, and an outline that
+// uses a share of the panel's side instead cuts across those corners, which reads as
+// a second border lying askew on the first.
+static CGFloat CFSubtreeRadius(UIView *view, UIView *skip) {
+    CGFloat radius = 0.0;
+    for (UIView *child in view.subviews) {
+        if (child == skip) {
+            continue;
+        }
+        CGFloat childRadius = CFViewRadius(child);
+        if (childRadius <= 0.5) {
+            childRadius = CFSubtreeRadius(child, skip);
+        }
+        radius = MAX(radius, childRadius);
+    }
+    return radius;
+}
+
 static BOOL CFNameEndsWith(const char *name, const char *suffix) {
     if (name == NULL || suffix == NULL) {
         return NO;
@@ -554,6 +574,9 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         radius = CFViewRadius(panel);
     }
     if (radius <= 0.5) {
+        radius = CFSubtreeRadius(container, record.border);
+    }
+    if (radius <= 0.5) {
         radius = MIN(rect.size.width, rect.size.height) * 0.16;
     }
 #if DEBUG
@@ -566,6 +589,23 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         }
     }
 #endif
+
+    if (!insideAnchor) {
+        // A folder's own panel is drawn by iOS all through the transition it takes
+        // part in: it is scaled and its corner radius is animated frame by frame. An
+        // outline of this tweak's own cannot follow either at the same rate, so while
+        // the panel is moving it shows as a second border lying slightly off the real
+        // one and snapping back at the end — the flash seen on the way in and out.
+        // Left out until the panel is at rest, and it is back on the pass right after.
+        CGFloat scale = CFOutlineScale(anchor);
+        if (fabs(scale - 1.0) > 0.01) {
+            if (record.border != nil) {
+                record.border.hidden = YES;
+            }
+            CFScheduleFrameRetry();
+            return;
+        }
+    }
 
     CFCoolFolderBorderView *outline = record.border;
     if (outline != nil && outline.superview != container) {
