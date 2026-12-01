@@ -601,12 +601,41 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         // then blinks out, which is the flash right after a folder is tapped open.
         double sinceChange = CFAbsoluteTimeGetCurrent() - CFFolderChangeTime;
         BOOL opening = [kind isEqualToString:@"folder"] && sinceChange < 0.45;
-        if (opening || fabs(CFOutlineScale(anchor) - 1.0) > 0.03) {
+        CGFloat scale = CFOutlineScale(anchor);
+        BOOL moving = (opening || fabs(scale - 1.0) > 0.03);
+#if DEBUG
+        if ([kind isEqualToString:@"folder"]) {
+            static int passLog = 0;
+            static int lastDecision = -1;
+            int decision = moving ? 0 : 1;
+            if (passLog < 200 && (decision != lastDecision || passLog < 8)) {
+                passLog++;
+                lastDecision = decision;
+                CFDiagFile("p %s sc=%.3f since=%.3f hid=%d", decision ? "D" : "S", scale, sinceChange,
+                           record.border != nil ? record.border.hidden : -1);
+            }
+        }
+#endif
+        if (moving) {
             if (record.border != nil) {
                 record.border.hidden = YES;
             }
             CFScheduleFrameRetry();
             return;
+        }
+        // Two records can end up tracing one panel — a folder's panel is made again
+        // every time it opens and the record of the last one is still around — and the
+        // container then holds two outlines on the very same shape. One of them is
+        // drawn while the other is being withdrawn, which is what the eye catches as a
+        // border blinking. Only this record's outline is left in the container.
+        for (CFAppliedPanel *other in CFPanels()) {
+            if (other == record || other.container != container) {
+                continue;
+            }
+            if (other.border != nil && other.border.superview == container) {
+                [other.border removeFromSuperview];
+                other.border = nil;
+            }
         }
     }
 
