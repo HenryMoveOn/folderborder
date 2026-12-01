@@ -102,7 +102,6 @@ static void CFDiagFile(const char *format, ...) {
 @end
 
 @implementation CFCoolFolderBorderView {
-    CAShapeLayer *_stroke;
     CGFloat _radius;
 }
 
@@ -112,41 +111,22 @@ static void CFDiagFile(const char *format, ...) {
         self.userInteractionEnabled = NO;
         self.backgroundColor = [UIColor clearColor];
         self.opaque = NO;
-        _stroke = [CAShapeLayer layer];
-        _stroke.fillColor = [UIColor clearColor].CGColor;
-        _stroke.lineJoin = kCALineJoinRound;
-        [self.layer addSublayer:_stroke];
     }
     return self;
 }
 
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    _stroke.frame = self.bounds;
-    [self updatePath];
-}
-
+// The icon it traces is a continuous-corner squircle, so the outline is drawn as the
+// layer's own border with the same corner curve: a rounded-rect path with circular
+// corners differs from the icon's shape at every corner however close the radius is,
+// and the eye reads that as the outline sitting off the icon.
 - (void)applyRadius:(CGFloat)radius lineWidth:(CGFloat)width color:(UIColor *)color {
     _radius = radius;
-    _stroke.lineWidth = width;
-    _stroke.strokeColor = color.CGColor;
-    CGFloat scale = self.traitCollection.displayScale;
-    _stroke.contentsScale = scale > 0 ? scale : [UIScreen mainScreen].scale;
-    _stroke.frame = self.bounds;
-    [self updatePath];
-}
-
-- (void)updatePath {
-    CGFloat width = _stroke.lineWidth > 0 ? _stroke.lineWidth : 1.0;
-    CGRect rect = CGRectInset(self.bounds, width / 2.0, width / 2.0);
-    if (rect.size.width <= 1.0 || rect.size.height <= 1.0) {
-        _stroke.path = NULL;
-        return;
-    }
-    CGFloat radius = MAX(0.0, _radius - width / 2.0);
-    radius = MIN(radius, MIN(rect.size.width, rect.size.height) / 2.0);
-    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:radius];
-    _stroke.path = path.CGPath;
+    CALayer *layer = self.layer;
+    layer.cornerRadius = MAX(0.0, radius);
+    layer.cornerCurve = kCACornerCurveContinuous;
+    layer.masksToBounds = YES;
+    layer.borderWidth = width;
+    layer.borderColor = color.CGColor;
 }
 
 @end
@@ -240,6 +220,24 @@ static CGFloat CFViewRadius(UIView *view) {
     }
     if (radius <= 0.5) {
         radius = view.layer.cornerRadius;
+    }
+    return radius;
+}
+
+// The view a folder's panel is traced from carries no corner radius of its own: the
+// rounded shape belongs to the material view inside it. Take the largest radius the
+// children report, which is the one the panel is actually drawn with.
+static CGFloat CFSubtreeRadius(UIView *view, UIView *skip) {
+    CGFloat radius = 0.0;
+    for (UIView *child in view.subviews) {
+        if (child == skip) {
+            continue;
+        }
+        CGFloat childRadius = CFViewRadius(child);
+        if (childRadius <= 0.5) {
+            childRadius = CFSubtreeRadius(child, skip);
+        }
+        radius = MAX(radius, childRadius);
     }
     return radius;
 }
@@ -574,8 +572,51 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
         radius = CFViewRadius(panel);
     }
     if (radius <= 0.5) {
-        radius = MIN(rect.size.width, rect.size.height) * 0.16;
+        radius = CFSubtreeRadius(anchor, record.border);
     }
+    if (radius <= 0.5) {
+        radius = CFSubtreeRadius(panel, record.border);
+    }
+    if (radius <= 0.5) {
+        // A squared icon's continuous corner is about 22.4% of its side.
+        radius = MIN(rect.size.width, rect.size.height) * 0.2237;
+    }
+#if DEBUG
+    {
+        static NSMutableSet *seenKinds = nil;
+        if (seenKinds == nil) {
+            seenKinds = [NSMutableSet set];
+        }
+        NSString *key = [NSString stringWithFormat:@"%s|%p", kind.UTF8String, (__bridge void *)container];
+        if (![seenKinds containsObject:key] && seenKinds.count < 30) {
+            [seenKinds addObject:key];
+            CFDiagFile("radius %s used=%.2f rect=%s", kind.UTF8String, radius,
+                       NSStringFromCGRect(rect).UTF8String);
+            UIView *probe[3] = { container, anchor, panel };
+            const char *tags[3] = { "container", "anchor", "panel" };
+            for (int i = 0; i < 3; i++) {
+                UIView *view = probe[i];
+                if (view == nil) {
+                    continue;
+                }
+                CFDiagFile("  %s %s b=%s cr=%.2f ccr=%.2f", tags[i], object_getClassName(view),
+                           NSStringFromCGRect(view.bounds).UTF8String, view.layer.cornerRadius,
+                           CFViewRadius(view));
+                NSArray<UIView *> *children = view.subviews;
+                NSUInteger limit = MIN(children.count, (NSUInteger)8);
+                for (NSUInteger j = 0; j < limit; j++) {
+                    UIView *child = children[j];
+                    if (child == (UIView *)record.border) {
+                        continue;
+                    }
+                    CFDiagFile("    %s[%lu] %s b=%s cr=%.2f ccr=%.2f", tags[i], (unsigned long)j,
+                               object_getClassName(child), NSStringFromCGRect(child.bounds).UTF8String,
+                               child.layer.cornerRadius, CFViewRadius(child));
+                }
+            }
+        }
+    }
+#endif
 
     CFCoolFolderBorderView *outline = record.border;
     if (outline != nil && outline.superview != container) {
@@ -599,12 +640,31 @@ static void CFApplyPanel(UIView *panel, UIView *anchor, NSString *kind,
     }
     record.container = container;
     record.anchor = anchor;
-    // The icon's own scale is taken out of the stroke so the outline keeps the width
-    // it was given, whatever the folder's transition is doing to the icon.
+    // A folder's icon is scaled by the transition it takes part in, so its stroke is
+    // divided by that scale and the outline keeps the width it was given. The panel is
+    // left alone: its border is not scaled by the transition the same way.
+    CGFloat drawScale = 1.0;
     CGFloat drawWidth = width;
     if (insideAnchor) {
-        drawWidth = width / CFOutlineScale(anchor);
+        drawScale = CFOutlineScale(anchor);
+        drawWidth = width / drawScale;
     }
+#if DEBUG
+    if (insideAnchor) {
+        static void *seenAnchor = NULL;
+        static CGRect seenRect = {};
+        static int seenKey = 0;
+        int key = (int)lroundf((float)(drawWidth * 100.0f + drawScale * 10.0f));
+        if (seenAnchor != (__bridge void *)container || !CGRectEqualToRect(seenRect, rect) || key != seenKey) {
+            seenAnchor = (__bridge void *)container;
+            seenRect = rect;
+            seenKey = key;
+            CFDiagFile("stroke %s %p rect=%s sc=%.3f w=%.2f dw=%.2f", kind.UTF8String,
+                       (__bridge void *)container, NSStringFromCGRect(rect).UTF8String,
+                       drawScale, width, drawWidth);
+        }
+    }
+#endif
     UIColor *color = [CFBorderColor(settings->colorIndex) colorWithAlphaComponent:settings->borderAlpha];
     [outline applyRadius:radius lineWidth:drawWidth color:color];
     if ([container.subviews lastObject] != outline) {
