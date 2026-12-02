@@ -86,10 +86,6 @@ static UIColor *FBColorForIndex(NSInteger index) {
 // asked for one of their own.
 static char FBOverlayKey;
 
-#if DEBUG
-static void FBDiagnose(UIView *root);
-#endif
-
 static UIView *FBPlateView(UIView *container) {
     UIView *masked = nil;
     for (UIView *subview in container.subviews) {
@@ -115,8 +111,32 @@ static void FBRemoveOverlay(UIView *container) {
     objc_setAssociatedObject(container, &FBOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+// The App Library's own folder-shaped tile is not a folder, and CoolFolder left
+// it alone.
+static BOOL FBIsAppLibraryTile(UIView *container) {
+    return [NSStringFromClass([container class]) isEqualToString:@"SBHLibraryAdditionalItemsIndicatorIconImageView"];
+}
+
+// While a folder opens or closes, SpringBoard morphs the icon's plate into the
+// opened folder's one inside this very view; the border would keep the icon's
+// own corner radius and its corners would poke out of the morphing plate. The
+// opened folder draws its border itself, so the icon's is hidden meanwhile.
+static BOOL FBIconIsMorphingIntoFolder(UIView *container) {
+    for (UIView *subview in container.subviews) {
+        if ([NSStringFromClass([subview class]) containsString:@"FloatyFolder"]) {
+            return YES;
+        }
+        for (UIView *inner in subview.subviews) {
+            if ([NSStringFromClass([inner class]) containsString:@"FloatyFolder"]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 static void FBApplyToContainer(UIView *container, BOOL allowed) {
-    BOOL style = allowed && FBBool(@"enabled", YES);
+    BOOL style = allowed && FBBool(@"enabled", YES) && !FBIsAppLibraryTile(container);
     if (!style) {
         FBRemoveOverlay(container);
     } else {
@@ -138,6 +158,7 @@ static void FBApplyToContainer(UIView *container, BOOL allowed) {
             objc_setAssociatedObject(container, &FBOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [container addSubview:overlay];
         }
+        overlay.hidden = FBIconIsMorphingIntoFolder(container);
         overlay.frame = container.bounds;
         overlay.layer.cornerRadius = radius;
         overlay.layer.cornerCurve = kCACornerCurveContinuous;
@@ -146,40 +167,7 @@ static void FBApplyToContainer(UIView *container, BOOL allowed) {
             [container bringSubviewToFront:overlay];
         }
     }
-#if DEBUG
-    FBDiagnose(container);
-#endif
 }
-
-#if DEBUG
-// Temporary: the hierarchy cannot be read from a log while the folder is on
-// screen, so a debug build leaves a short record in the prefs folder.
-static void FBDiagnose(UIView *container) {
-    static NSInteger written;
-    static NSString *path;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences/folderborder-diag.txt"];
-        [@"" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    });
-    if (written > 15) {
-        return;
-    }
-    UIView *overlay = objc_getAssociatedObject(container, &FBOverlayKey);
-    UIView *plate = FBPlateView(container);
-    NSMutableString *line = [NSMutableString stringWithFormat:@"---- %@ frame=%@ plate=%s r=%.1f overlay=%d oradius=%.1f border=%.1f colorIndex=%ld subviews=%lu\n",
-                             NSStringFromClass([container class]), NSStringFromCGRect(container.bounds),
-                             class_getName([plate class]), plate.layer.cornerRadius,
-                             overlay != nil, overlay.layer.cornerRadius,
-                             overlay.layer.borderWidth, (long)FBBorderColorIndex(),
-                             (unsigned long)container.subviews.count];
-    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
-    [handle seekToEndOfFile];
-    [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-    [handle closeFile];
-    written++;
-}
-#endif
 
 #pragma mark - hooks
 

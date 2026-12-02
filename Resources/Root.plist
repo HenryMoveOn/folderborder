@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<array>
+<dict>
+	<key>items</key>
+	<array>
 	<dict>
 		<key>cell</key>
 		<string>PSGroupCell</string>
@@ -146,5 +148,6 @@
 		<key>footerText</key>
 		<string>When on, an opened folder keeps the system look and only the icon on the home screen is styled.</string>
 	</dict>
-</array>
+	</array>
+</dict>
 </plist>
