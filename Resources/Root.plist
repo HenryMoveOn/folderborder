@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<array>
+	<dict>
+		<key>cell</key>
+		<string>PSGroupCell</string>
+		<key>footerText</key>
+		<string>Border colour and corner radius for home screen folders. Changes apply at once; a respring settles everything.</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSSwitchCell</string>
+		<key>label</key>
+		<string>Enabled</string>
+		<key>key</key>
+		<string>enabled</string>
+		<key>defaults</key>
+		<string>local.qweasdhxy.folderborder</string>
+		<key>default</key>
+		<true/>
+		<key>PostNotification</key>
+		<string>local.qweasdhxy.folderborder/changed</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSGroupCell</string>
+		<key>label</key>
+		<string>Corner radius</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSSwitchCell</string>
+		<key>label</key>
+		<string>Custom corner radius</string>
+		<key>key</key>
+		<string>customradius</string>
+		<key>defaults</key>
+		<string>local.qweasdhxy.folderborder</string>
+		<key>default</key>
+		<false/>
+		<key>PostNotification</key>
+		<string>local.qweasdhxy.folderborder/changed</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSSliderCell</string>
+		<key>label</key>
+		<string>Radius</string>
+		<key>key</key>
+		<string>radius</string>
+		<key>defaults</key>
+		<string>local.qweasdhxy.folderborder</string>
+		<key>default</key>
+		<integer>50</integer>
+		<key>minValue</key>
+		<integer>0</integer>
+		<key>maxValue</key>
+		<integer>100</integer>
+		<key>showValue</key>
+		<true/>
+		<key>PostNotification</key>
+		<string>local.qweasdhxy.folderborder/changed</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSGroupCell</string>
+		<key>label</key>
+		<string>Border</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSLinkListCell</string>
+		<key>label</key>
+		<string>Border colour</string>
+		<key>key</key>
+		<string>bordercolor</string>
+		<key>defaults</key>
+		<string>local.qweasdhxy.folderborder</string>
+		<key>default</key>
+		<integer>0</integer>
+		<key>detail</key>
+		<string>PSListItemsController</string>
+		<key>validTitles</key>
+		<array>
+			<string>White</string>
+			<string>Black</string>
+			<string>Dark Gray</string>
+			<string>Light Gray</string>
+			<string>Gray</string>
+			<string>Red</string>
+			<string>Green</string>
+			<string>Blue</string>
+			<string>Cyan</string>
+			<string>Yellow</string>
+			<string>Magenta</string>
+			<string>Orange</string>
+			<string>Purple</string>
+			<string>Brown</string>
+			<string>Clear</string>
+		</array>
+		<key>validValues</key>
+		<array>
+			<integer>0</integer>
+			<integer>1</integer>
+			<integer>2</integer>
+			<integer>3</integer>
+			<integer>4</integer>
+			<integer>5</integer>
+			<integer>6</integer>
+			<integer>7</integer>
+			<integer>8</integer>
+			<integer>9</integer>
+			<integer>10</integer>
+			<integer>11</integer>
+			<integer>12</integer>
+			<integer>13</integer>
+			<integer>14</integer>
+		</array>
+		<key>PostNotification</key>
+		<string>local.qweasdhxy.folderborder/changed</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSGroupCell</string>
+		<key>footerText</key>
+		<string>Pick Clear to keep the folder edge without a colour.</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSSwitchCell</string>
+		<key>label</key>
+		<string>Disabled in open state</string>
+		<key>key</key>
+		<string>disabledopend</string>
+		<key>defaults</key>
+		<string>local.qweasdhxy.folderborder</string>
+		<key>default</key>
+		<false/>
+		<key>PostNotification</key>
+		<string>local.qweasdhxy.folderborder/changed</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSGroupCell</string>
+		<key>footerText</key>
+		<string>When on, an opened folder keeps the system look and only the icon on the home screen is styled.</string>
+	</dict>
+</array>
+</plist>
