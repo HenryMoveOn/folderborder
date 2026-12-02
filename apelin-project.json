@@ -164,7 +164,7 @@
   "package": {
     "id": "local.qweasdhxy.folderborder",
     "name": "FolderBorder",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "CoolFolder-style border colour and corner radius for home screen folders, rewritten for iOS 16/17 (roothide).",
     "icon": "https://owngoal-dev.github.io/Apelin/icons/wiki.qaq.apelin.dev.tweak.png",
     "author": "Apelin User",
