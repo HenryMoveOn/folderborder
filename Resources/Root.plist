@@ -26,6 +26,20 @@
 	</dict>
 	<dict>
 		<key>cell</key>
+		<string>PSSwitchCell</string>
+		<key>label</key>
+		<string>Dock border</string>
+		<key>key</key>
+		<string>dockborder</string>
+		<key>defaults</key>
+		<string>local.qweasdhxy.folderborder</string>
+		<key>default</key>
+		<true/>
+		<key>PostNotification</key>
+		<string>local.qweasdhxy.folderborder/changed</string>
+	</dict>
+	<dict>
+		<key>cell</key>
 		<string>PSGroupCell</string>
 		<key>label</key>
 		<string>Corner radius</string>
@@ -147,6 +161,32 @@
 		<string>PSGroupCell</string>
 		<key>footerText</key>
 		<string>When on, an opened folder keeps the system look and only the icon on the home screen is styled.</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSGroupCell</string>
+		<key>label</key>
+		<string>Background</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSSwitchCell</string>
+		<key>label</key>
+		<string>Hide background blur</string>
+		<key>key</key>
+		<string>hideblur</string>
+		<key>defaults</key>
+		<string>local.qweasdhxy.folderborder</string>
+		<key>default</key>
+		<false/>
+		<key>PostNotification</key>
+		<string>local.qweasdhxy.folderborder/changed</string>
+	</dict>
+	<dict>
+		<key>cell</key>
+		<string>PSGroupCell</string>
+		<key>footerText</key>
+		<string>Drops the blurred plate behind a folder icon and behind the opened folder, so the wallpaper shows through and only the border is left. The App Library tile and the dock keep their backdrop.</string>
 	</dict>
 	</array>
 </dict>

@@ -117,6 +117,88 @@ static BOOL FBIsAppLibraryTile(UIView *container) {
     return [NSStringFromClass([container class]) isEqualToString:@"SBHLibraryAdditionalItemsIndicatorIconImageView"];
 }
 
+// CoolFolder never touched the blur. Hiding it is a setting of its own: the
+// folder icon's plate and the opened folder's backdrop are both MTMaterialViews,
+// so dropping them to alpha 0 leaves the icons sitting on the wallpaper. The
+// views we hid are remembered, so turning the setting off restores them without
+// un-hiding anything SpringBoard hid itself.
+static char FBHiddenBlurKey;
+
+static BOOL FBIsMaterialView(UIView *view) {
+    NSString *name = NSStringFromClass([view class]);
+    if ([name hasPrefix:@"MTMaterial"] || [name hasPrefix:@"_UIBackdrop"]) {
+        return YES;
+    }
+    return [view isKindOfClass:[UIVisualEffectView class]];
+}
+
+static void FBCollectMaterialViews(UIView *view, int depth, NSMutableArray *out) {
+    if (depth > 4) {
+        return;
+    }
+    for (UIView *subview in view.subviews) {
+        if (FBIsMaterialView(subview)) {
+            [out addObject:subview];
+            continue;
+        }
+        FBCollectMaterialViews(subview, depth + 1, out);
+    }
+}
+
+static char FBMaskedKey;
+
+// hides a material for good: alpha keeps it out of sight while hidden holds
+// against an alpha animation, and an empty mask makes the backdrop invisible at
+// the compositing stage, which is the one thing a fade done by SpringBoard
+// cannot override. The original mask is kept to put back.
+static void FBHideMaterialView(UIView *view) {
+    if (objc_getAssociatedObject(view, &FBMaskedKey) == nil) {
+        id original = view.layer.mask ?: [NSNull null];
+        objc_setAssociatedObject(view, &FBMaskedKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        view.layer.mask = [CAShapeLayer layer];
+    }
+    view.alpha = 0.0;
+    view.hidden = YES;
+}
+
+static void FBShowMaterialView(UIView *view) {
+    id original = objc_getAssociatedObject(view, &FBMaskedKey);
+    if (original != nil) {
+        view.layer.mask = (original == [NSNull null]) ? nil : original;
+        objc_setAssociatedObject(view, &FBMaskedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    view.hidden = NO;
+    view.alpha = 1.0;
+}
+
+static void FBApplyBlurVisibility(UIView *container, BOOL hideBlur) {
+    NSMutableSet<UIView *> *hidden = objc_getAssociatedObject(container, &FBHiddenBlurKey);
+    if (!hideBlur) {
+        for (UIView *view in hidden) {
+            FBShowMaterialView(view);
+        }
+        objc_setAssociatedObject(container, &FBHiddenBlurKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (hidden == nil) {
+        hidden = [NSMutableSet set];
+        objc_setAssociatedObject(container, &FBHiddenBlurKey, hidden, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSMutableArray *materials = [NSMutableArray array];
+    FBCollectMaterialViews(container, 0, materials);
+    // Drop the ones SpringBoard has since thrown away, so a long session with
+    // many folder opens does not keep every old backdrop alive.
+    for (UIView *view in [hidden allObjects]) {
+        if (![view isDescendantOfView:container]) {
+            [hidden removeObject:view];
+        }
+    }
+    for (UIView *view in materials) {
+        FBHideMaterialView(view);
+        [hidden addObject:view];
+    }
+}
+
 // While a folder opens or closes, SpringBoard morphs the icon's plate into the
 // opened folder's one inside this very view; the border would keep the icon's
 // own corner radius and its corners would poke out of the morphing plate. The
@@ -135,8 +217,59 @@ static BOOL FBIconIsMorphingIntoFolder(UIView *container) {
     return NO;
 }
 
+// The notification badge must stay above the border. SpringBoard keeps it
+// either directly in the icon view or in a small holder view of its own, so the
+// border is placed just under the first direct child that carries the badge.
+static BOOL FBSubtreeHasBadge(UIView *view, int depth) {
+    if (depth > 3) {
+        return NO;
+    }
+    if ([NSStringFromClass([view class]) containsString:@"Badge"]) {
+        return YES;
+    }
+    for (UIView *sub in view.subviews) {
+        if (FBSubtreeHasBadge(sub, depth + 1)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void FBIconOrderOverlay(UIView *container, UIView *overlay) {
+    // Only a home-screen sized icon can have a badge sitting over its plate; the
+    // opened folder's border runs along its far edge, and scanning its whole
+    // icon grid on every layout would be wasted work.
+    if (container.bounds.size.width <= 100.0) {
+        UIView *badgeHost = nil;
+        for (UIView *sub in container.subviews) {
+            if (sub == overlay) {
+                continue;
+            }
+            if (FBSubtreeHasBadge(sub, 0)) {
+                badgeHost = sub;
+                break;
+            }
+        }
+        if (badgeHost != nil) {
+            [container insertSubview:overlay belowSubview:badgeHost];
+            return;
+        }
+    }
+    if ([container.subviews lastObject] != overlay) {
+        [container bringSubviewToFront:overlay];
+    }
+}
+
 static void FBApplyToContainer(UIView *container, BOOL allowed) {
-    BOOL style = allowed && FBBool(@"enabled", YES) && !FBIsAppLibraryTile(container);
+    // The App Library's own tile is not a folder: no border, and its blur stays.
+    if (FBIsAppLibraryTile(container)) {
+        FBApplyBlurVisibility(container, NO);
+        FBRemoveOverlay(container);
+        return;
+    }
+    FBApplyBlurVisibility(container, FBBool(@"hideblur", NO));
+
+    BOOL style = allowed && FBBool(@"enabled", YES);
     if (!style) {
         FBRemoveOverlay(container);
     } else {
@@ -163,13 +296,80 @@ static void FBApplyToContainer(UIView *container, BOOL allowed) {
         overlay.layer.cornerRadius = radius;
         overlay.layer.cornerCurve = kCACornerCurveContinuous;
         overlay.layer.borderColor = FBColorForIndex(FBBorderColorIndex()).CGColor;
-        if ([container.subviews lastObject] != overlay) {
-            [container bringSubviewToFront:overlay];
+        FBIconOrderOverlay(container, overlay);
+    }
+}
+
+#pragma mark - dock
+
+// The dock is not a folder view and does not go through FBPlateView: its plate
+// is an MTMaterialView inset from SBDockView's bounds (14pt a side on this
+// device), so the border is a view of ours laid over exactly that frame.
+static char FBDockOverlayKey;
+
+static void FBRemoveDockOverlay(UIView *dock) {
+    UIView *overlay = objc_getAssociatedObject(dock, &FBDockOverlayKey);
+    if (overlay == nil) {
+        return;
+    }
+    [overlay removeFromSuperview];
+    objc_setAssociatedObject(dock, &FBDockOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void FBApplyToDock(UIView *dock) {
+    // The dock's own backdrop goes with the folders' one when the blur is off.
+    FBApplyBlurVisibility(dock, FBBool(@"hideblur", NO));
+
+    BOOL style = FBBool(@"enabled", YES) && FBBool(@"dockborder", YES);
+    UIView *plate = nil;
+    if (style) {
+        for (UIView *subview in dock.subviews) {
+            // The plate may be hidden by us already; find it all the same.
+            if (FBIsMaterialView(subview)) {
+                plate = subview;
+                break;
+            }
         }
+        style = plate != nil;
+    }
+    if (!style) {
+        FBRemoveDockOverlay(dock);
+        return;
+    }
+
+    CGFloat radius = FBBool(@"customradius", NO) ? FBCornerRadius() : plate.layer.cornerRadius;
+    if (radius <= 0.5) {
+        // A plate rounded by a mask rather than by its layer.
+        radius = CGRectGetHeight(plate.bounds) * 0.31;
+    }
+
+    UIView *overlay = objc_getAssociatedObject(dock, &FBDockOverlayKey);
+    if (overlay == nil) {
+        overlay = [[UIView alloc] initWithFrame:plate.frame];
+        overlay.userInteractionEnabled = NO;
+        overlay.backgroundColor = [UIColor clearColor];
+        overlay.layer.borderWidth = FBBorderWidth;
+        overlay.layer.masksToBounds = YES;
+        objc_setAssociatedObject(dock, &FBDockOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [dock addSubview:overlay];
+    }
+    overlay.frame = plate.frame;
+    overlay.layer.cornerRadius = radius;
+    overlay.layer.cornerCurve = kCACornerCurveContinuous;
+    overlay.layer.borderColor = FBColorForIndex(FBBorderColorIndex()).CGColor;
+    if (overlay.superview != dock) {
+        [dock addSubview:overlay];
+    }
+    if ([dock.subviews lastObject] != overlay) {
+        [dock bringSubviewToFront:overlay];
     }
 }
 
 #pragma mark - hooks
+
+#if DEBUG
+static void FBDumpView(UIView *v, int depth, NSMutableString *out);
+#endif
 
 static void (*OriginalFolderIconLayout)(id self, SEL _cmd);
 static void HookedFolderIconLayout(id self, SEL _cmd) {
@@ -191,6 +391,15 @@ static void HookedFolderBackgroundLayout(id self, SEL _cmd) {
     }
     // "Disabled in open state" leaves the opened folder alone.
     FBApplyToContainer(self, !FBBool(@"disabledopend", NO));
+#if DEBUG
+    static dispatch_once_t onceDump;
+    dispatch_once(&onceDump, ^{
+        NSMutableString *out = [NSMutableString stringWithString:@"== open folder background ==\n"];
+        FBDumpView((UIView *)self, 1, out);
+        NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences/fb-diag-open.txt"];
+        [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    });
+#endif
 }
 
 // The clip view only decides how the folder's content is cut off, so it gets
@@ -210,10 +419,21 @@ static void HookedFloatyClipLayout(id self, SEL _cmd) {
     }
 }
 
+static void (*OriginalDockLayout)(id self, SEL _cmd);
+static void HookedDockLayout(id self, SEL _cmd) {
+    if (OriginalDockLayout != NULL) {
+        OriginalDockLayout(self, _cmd);
+    }
+    if ([self isKindOfClass:[UIView class]]) {
+        FBApplyToDock(self);
+    }
+}
+
 #pragma mark - settings changes
 
 static void FBRelayoutFolderViews(UIView *view) {
-    if ([NSStringFromClass([view class]) containsString:@"Folder"]) {
+    NSString *name = NSStringFromClass([view class]);
+    if ([name containsString:@"Folder"] || [name containsString:@"Dock"]) {
         [view setNeedsLayout];
     }
     for (UIView *subview in view.subviews) {
@@ -232,6 +452,83 @@ static void FBPreferencesChanged(void) {
         }
     }
 }
+
+#pragma mark - diagnose (temporary)
+
+#if DEBUG
+static void FBDumpView(UIView *v, int depth, NSMutableString *out) {
+    if (depth > 5) {
+        return;
+    }
+    [out appendFormat:@"%*s%s f=%@ a=%.2f hid=%d r=%.2f m=%d sub=%lu\n", depth * 2, "",
+                      class_getName([v class]), NSStringFromCGRect(v.frame),
+                      v.alpha, v.hidden ? 1 : 0, v.layer.cornerRadius,
+                      v.layer.masksToBounds ? 1 : 0, (unsigned long)v.subviews.count];
+    for (UIView *s in v.subviews) {
+        FBDumpView(s, depth + 1, out);
+    }
+}
+
+static void FBFindViews(UIView *v, NSString *needle, int depth, NSMutableString *out) {
+    if (depth > 30) {
+        return;
+    }
+    if ([NSStringFromClass([v class]) containsString:needle]) {
+        [out appendFormat:@"### %@\n", NSStringFromClass([v class])];
+        FBDumpView(v, 1, out);
+        return;
+    }
+    for (UIView *s in v.subviews) {
+        FBFindViews(s, needle, depth + 1, out);
+    }
+}
+
+static void FBDumpAll(void) {
+    NSMutableString *out = [NSMutableString string];
+    int count = objc_getClassList(NULL, 0);
+    Class *classes = (Class *)malloc(sizeof(Class) * count);
+    count = objc_getClassList(classes, count);
+    [out appendString:@"== classes with Dock ==\n"];
+    for (int i = 0; i < count; i++) {
+        NSString *n = NSStringFromClass(classes[i]);
+        if ([n containsString:@"Dock"]) [out appendFormat:@"%@\n", n];
+    }
+    [out appendString:@"== classes with Badge ==\n"];
+    for (int i = 0; i < count; i++) {
+        NSString *n = NSStringFromClass(classes[i]);
+        if ([n containsString:@"Badge"]) [out appendFormat:@"%@\n", n];
+    }
+    free(classes);
+    [out appendString:@"== hierarchy ==\n"];
+    const char *names[] = {"SBFolderBackgroundView", "SBFolderIconImageView", "SBDockView",
+                           "SBFolderView", "SBFloatyFolderView", "MTMaterialView"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        Class cls = objc_getClass(names[i]);
+        if (cls == Nil) {
+            [out appendFormat:@"%s: MISSING\n", names[i]];
+            continue;
+        }
+        [out appendFormat:@"%s:", names[i]];
+        for (Class c = cls; c != Nil; c = class_getSuperclass(c)) {
+            [out appendFormat:@" %s", class_getName(c)];
+        }
+        [out appendString:@"\n"];
+    }
+    [out appendString:@"== windows ==\n"];
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in [(UIWindowScene *)scene windows]) {
+            [out appendFormat:@"WINDOW %s hidden=%d level=%.0f\n", class_getName([w class]),
+                              w.hidden ? 1 : 0, w.windowLevel];
+            FBFindViews(w, @"Dock", 1, out);
+            FBFindViews(w, @"FolderIconImageView", 1, out);
+            FBFindViews(w, @"FolderBackgroundView", 1, out);
+        }
+    }
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences/fb-diag.txt"];
+    [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+#endif
 
 #pragma mark - install
 
@@ -259,9 +556,20 @@ __attribute__((constructor)) static void FolderBorderInitialize(void) {
                          (IMP)HookedFolderBackgroundLayout, (IMP *)&OriginalFolderBackgroundLayout);
     FBHookInstanceMethod("SBFloatyFolderBackgroundClipView", @selector(layoutSubviews),
                          (IMP)HookedFloatyClipLayout, (IMP *)&OriginalFloatlyClipLayout);
+    FBHookInstanceMethod("SBDockView", @selector(layoutSubviews),
+                         (IMP)HookedDockLayout, (IMP *)&OriginalDockLayout);
 
     int token = 0;
     notify_register_dispatch(APELIN_PACKAGE_ID "/changed", &token, dispatch_get_main_queue(), ^(__unused int notification) {
         FBPreferencesChanged();
     });
+
+#if DEBUG
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        FBDumpAll();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        FBDumpAll();
+    });
+#endif
 }
