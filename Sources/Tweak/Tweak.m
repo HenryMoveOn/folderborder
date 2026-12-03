@@ -365,6 +365,57 @@ static void FBApplyToDock(UIView *dock) {
     }
 }
 
+#pragma mark - widgets
+
+// A widget's content, on the home screen page and inside a stack as well as in
+// the Today View, sits in an SBHWidgetContainerView rounded by its own layer's
+// corner radius, so the border is a view of ours over exactly that container.
+static char FBWidgetOverlayKey;
+
+static void FBRemoveWidgetOverlay(UIView *container) {
+    UIView *overlay = objc_getAssociatedObject(container, &FBWidgetOverlayKey);
+    if (overlay == nil) {
+        return;
+    }
+    [overlay removeFromSuperview];
+    objc_setAssociatedObject(container, &FBWidgetOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void FBApplyToWidget(UIView *container) {
+    BOOL style = FBBool(@"enabled", YES) && FBBool(@"widgetborder", YES);
+    CGRect bounds = container.bounds;
+    if (!style || bounds.size.width < 1.0 || bounds.size.height < 1.0) {
+        FBRemoveWidgetOverlay(container);
+        return;
+    }
+
+    CGFloat radius = FBBool(@"customradius", NO) ? FBCornerRadius() : container.layer.cornerRadius;
+    if (radius <= 0.5) {
+        // A container rounded by a mask rather than by its layer.
+        radius = CGRectGetHeight(bounds) * 0.135;
+    }
+
+    UIView *overlay = objc_getAssociatedObject(container, &FBWidgetOverlayKey);
+    if (overlay == nil) {
+        overlay = [[UIView alloc] initWithFrame:bounds];
+        overlay.userInteractionEnabled = NO;
+        overlay.backgroundColor = [UIColor clearColor];
+        overlay.layer.borderWidth = FBBorderWidth;
+        overlay.layer.masksToBounds = YES;
+        objc_setAssociatedObject(container, &FBWidgetOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    overlay.frame = bounds;
+    overlay.layer.cornerRadius = radius;
+    overlay.layer.cornerCurve = kCACornerCurveContinuous;
+    overlay.layer.borderColor = FBColorForIndex(FBBorderColorIndex()).CGColor;
+    if (overlay.superview != container) {
+        [container addSubview:overlay];
+    }
+    if ([container.subviews lastObject] != overlay) {
+        [container bringSubviewToFront:overlay];
+    }
+}
+
 #pragma mark - hooks
 
 #if DEBUG
@@ -429,11 +480,22 @@ static void HookedDockLayout(id self, SEL _cmd) {
     }
 }
 
+static void (*OriginalWidgetContainerLayout)(id self, SEL _cmd);
+static void HookedWidgetContainerLayout(id self, SEL _cmd) {
+    if (OriginalWidgetContainerLayout != NULL) {
+        OriginalWidgetContainerLayout(self, _cmd);
+    }
+    if ([self isKindOfClass:[UIView class]]) {
+        FBApplyToWidget(self);
+    }
+}
+
 #pragma mark - settings changes
 
 static void FBRelayoutFolderViews(UIView *view) {
     NSString *name = NSStringFromClass([view class]);
-    if ([name containsString:@"Folder"] || [name containsString:@"Dock"]) {
+    if ([name containsString:@"Folder"] || [name containsString:@"Dock"] ||
+        [name containsString:@"WidgetContainer"]) {
         [view setNeedsLayout];
     }
     for (UIView *subview in view.subviews) {
@@ -457,7 +519,7 @@ static void FBPreferencesChanged(void) {
 
 #if DEBUG
 static void FBDumpView(UIView *v, int depth, NSMutableString *out) {
-    if (depth > 5) {
+    if (depth > 8) {
         return;
     }
     [out appendFormat:@"%*s%s f=%@ a=%.2f hid=%d r=%.2f m=%d sub=%lu\n", depth * 2, "",
@@ -558,6 +620,8 @@ __attribute__((constructor)) static void FolderBorderInitialize(void) {
                          (IMP)HookedFloatyClipLayout, (IMP *)&OriginalFloatlyClipLayout);
     FBHookInstanceMethod("SBDockView", @selector(layoutSubviews),
                          (IMP)HookedDockLayout, (IMP *)&OriginalDockLayout);
+    FBHookInstanceMethod("SBHWidgetContainerView", @selector(layoutSubviews),
+                         (IMP)HookedWidgetContainerLayout, (IMP *)&OriginalWidgetContainerLayout);
 
     int token = 0;
     notify_register_dispatch(APELIN_PACKAGE_ID "/changed", &token, dispatch_get_main_queue(), ^(__unused int notification) {
