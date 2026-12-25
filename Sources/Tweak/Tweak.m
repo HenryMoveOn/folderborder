@@ -22,7 +22,12 @@ static os_log_t FBLog(void) {
     return log;
 }
 
-static const CGFloat FBBorderWidth = 2.0;
+// A Preferences slider stores the fraction of its track (0 to 1), whatever
+// minValue and maxValue say, so the width is kept as that fraction: 0 is
+// 0.5pt, 1 is 8pt and the 0.2 default is the 2pt this tweak always drew.
+static const CGFloat FBBorderWidthMin = 0.5;
+static const CGFloat FBBorderWidthMax = 8.0;
+static const CGFloat FBBorderWidthDefaultRatio = 0.2;
 
 #pragma mark - settings
 
@@ -47,6 +52,19 @@ static BOOL FBBool(NSString *key, BOOL fallback) {
 static CGFloat FBCornerRadius(void) {
     id value = FBSettings()[@"radius"];
     return value != nil ? [value floatValue] : 50.0;
+}
+
+// The Preferences slider stores the fraction of its track, so it is converted
+// back to points here.
+static CGFloat FBBorderWidth(void) {
+    id value = FBSettings()[@"borderwidth"];
+    CGFloat ratio = value != nil ? [value floatValue] : FBBorderWidthDefaultRatio;
+    if (ratio < 0.0) {
+        ratio = 0.0;
+    } else if (ratio > 1.0) {
+        ratio = 1.0;
+    }
+    return FBBorderWidthMin + ratio * (FBBorderWidthMax - FBBorderWidthMin);
 }
 
 static NSInteger FBBorderColorIndex(void) {
@@ -286,7 +304,7 @@ static void FBApplyToContainer(UIView *container, BOOL allowed) {
             overlay = [[UIView alloc] initWithFrame:container.bounds];
             overlay.userInteractionEnabled = NO;
             overlay.backgroundColor = [UIColor clearColor];
-            overlay.layer.borderWidth = FBBorderWidth;
+            overlay.layer.borderWidth = FBBorderWidth();
             overlay.layer.masksToBounds = YES;
             objc_setAssociatedObject(container, &FBOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [container addSubview:overlay];
@@ -295,6 +313,7 @@ static void FBApplyToContainer(UIView *container, BOOL allowed) {
         overlay.frame = container.bounds;
         overlay.layer.cornerRadius = radius;
         overlay.layer.cornerCurve = kCACornerCurveContinuous;
+        overlay.layer.borderWidth = FBBorderWidth();
         overlay.layer.borderColor = FBColorForIndex(FBBorderColorIndex()).CGColor;
         FBIconOrderOverlay(container, overlay);
     }
@@ -348,7 +367,7 @@ static void FBApplyToDock(UIView *dock) {
         overlay = [[UIView alloc] initWithFrame:plate.frame];
         overlay.userInteractionEnabled = NO;
         overlay.backgroundColor = [UIColor clearColor];
-        overlay.layer.borderWidth = FBBorderWidth;
+        overlay.layer.borderWidth = FBBorderWidth();
         overlay.layer.masksToBounds = YES;
         objc_setAssociatedObject(dock, &FBDockOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [dock addSubview:overlay];
@@ -356,6 +375,7 @@ static void FBApplyToDock(UIView *dock) {
     overlay.frame = plate.frame;
     overlay.layer.cornerRadius = radius;
     overlay.layer.cornerCurve = kCACornerCurveContinuous;
+    overlay.layer.borderWidth = FBBorderWidth();
     overlay.layer.borderColor = FBColorForIndex(FBBorderColorIndex()).CGColor;
     if (overlay.superview != dock) {
         [dock addSubview:overlay];
@@ -400,13 +420,14 @@ static void FBApplyToWidget(UIView *container) {
         overlay = [[UIView alloc] initWithFrame:bounds];
         overlay.userInteractionEnabled = NO;
         overlay.backgroundColor = [UIColor clearColor];
-        overlay.layer.borderWidth = FBBorderWidth;
+        overlay.layer.borderWidth = FBBorderWidth();
         overlay.layer.masksToBounds = YES;
         objc_setAssociatedObject(container, &FBWidgetOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     overlay.frame = bounds;
     overlay.layer.cornerRadius = radius;
     overlay.layer.cornerCurve = kCACornerCurveContinuous;
+    overlay.layer.borderWidth = FBBorderWidth();
     overlay.layer.borderColor = FBColorForIndex(FBBorderColorIndex()).CGColor;
     if (overlay.superview != container) {
         [container addSubview:overlay];
